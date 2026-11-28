@@ -133,10 +133,23 @@ def test_region_charges_the_chain_when_armed() -> None:
 
 
 def test_escaped_surrogates_are_weighed_without_error() -> None:
-    # A JSON-escaped emoji is kept as a surrogate pair; weighing it inside a
-    # region must not raise UnicodeEncodeError.
-    src = 'r = ${?t}\nt = [${?r}, ${s}]\ns = "\\ud83d\\ude00"\nl = "\\ud800"\nq = [${?r}, ${l}]\n'
-    assert hocon.parse(src, env={}).to_object()["t"] == ["\ud83d\ude00"]
+    # A JSON-escaped emoji is kept as a surrogate pair, and a lone ``\ud800``
+    # as its own code unit; weighing either inside a region (t is read while
+    # the r/t break is armed) must not raise UnicodeEncodeError.
+    src = 'r = ${?t}\nt = [${?r}, ${s}, ${l}]\ns = "\\ud83d\\ude00"\nl = "\\ud800"\n'
+    assert hocon.parse(src, env={}).to_object()["t"] == ["\ud83d\ude00", "\ud800"]
+
+
+def test_utf8_length_of_surrogates() -> None:
+    # §10.3: text is weighed after escape decoding; a valid pair is the
+    # 4-byte character it encodes, any other surrogate counts 3 (U+FFFD).
+    from hocon._internal.resolver.limits import _utf8_length
+
+    assert _utf8_length("\ud83d\ude00") == 4
+    assert _utf8_length("\ud800") == 3
+    assert _utf8_length("\ude00") == 3
+    assert _utf8_length("\ude00\ud83d") == 6
+    assert _utf8_length("a\ud800b") == 5
 
 
 def test_message_carries_the_origin_like_the_cycle_error() -> None:
