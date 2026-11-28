@@ -84,6 +84,9 @@ class SubstitutionResolver:
         )
         self.use_env = opts.use_system_environment is not False
         self.allow_unresolved = bool(opts.allow_unresolved)
+        # §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
+        # result answers a restricted request then.
+        self.raw = 0
 
     def resolve(self) -> Val:
         """§3.1: the root object, resolved in the root view."""
@@ -114,11 +117,12 @@ class SubstitutionResolver:
                 return full
             # A full result answers a restricted request, except for presence:
             # a path the full result lacks (at any depth) is decided by the
-            # restricted walk, on the raw value (J2).
-            if has_path(full, restrict):
+            # restricted walk, on the raw value (J2); and never while a kept
+            # stack is walked again (J7).
+            if not self.raw and has_path(full, restrict):
                 return full
         key = (slot, id(st), below, restrict)
-        if restrict is not None:
+        if restrict is not None and not self.raw:
             hit = self.memo.stack(key)
             if hit is not None:
                 return hit
@@ -365,6 +369,16 @@ class SubstitutionResolver:
                 return slot, False
             # Only the ancestors are resolved, each restricted to the rest.
             v = self._value_of(slot, view, path[j + 1 :])
+            if not self.raw and _kept_unresolved(v):
+                # §5.3 / J7: a kept stack is judged on the stacks as the
+                # restriction leaves them, so descend again from the root with
+                # no full result answering at any level (what was resolved
+                # first must not matter).
+                self.raw += 1
+                try:
+                    return self._find(path, view, s)
+                finally:
+                    self.raw -= 1
             if isinstance(v, Missing):
                 return None, False
             nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
@@ -381,12 +395,12 @@ class SubstitutionResolver:
         if hit is not None:
             result, computed_in = hit
             if not restrict or not (
-                _kept(result) or (isinstance(result, Obj) and not has_path(result, restrict))
+                self.raw or (isinstance(result, Obj) and not has_path(result, restrict))
             ):
                 return result
             # §5.3 presence: decided by a restricted resolution in the view
-            # that produced the memoized result. A kept stack is always walked
-            # again, so the key is judged on its raw stack (§11 J7).
+            # that produced the memoized result. While find descends again
+            # through a kept stack, no full result answers at all (§11 J7).
             view = computed_in
         # §6.1: only document-slot mappings make a marker fresh (§3.5).
         marker = (id(s), view.slot_key)
@@ -524,10 +538,14 @@ def _entries(r: Val) -> Stack:
     return [r]
 
 
-def _kept(r: Result) -> bool:
-    """A multi-entry result: an unresolved stack kept under allow_unresolved
-    (§8.2), or a partial stack."""
-    return isinstance(r, Partial) or (isinstance(r, Unresolved) and r.stack is not None)
+def _kept_unresolved(v: Result) -> bool:
+    """§8.2: a partial stack with an object on top that keeps an unresolved
+    value below it (a kept stack)."""
+    return (
+        isinstance(v, Partial)
+        and isinstance(v.stack[0], Obj)
+        and any(isinstance(x, Unresolved) for x in v.stack[1:])
+    )
 
 
 def _shadowed(merged: Stack, e: Val) -> bool:

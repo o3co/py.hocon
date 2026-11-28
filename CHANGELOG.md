@@ -115,7 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     when the key is missing from the object (`a = ${U}`, `a = { y = 1 }`,
     `b = ${?a.x}`) or its own value does not already ignore fallbacks:
     `x = ${?unset}`, `x = { m = 1 }`, or `x = ${r}` even with `r = 5` (the
-    key is judged as written, not on what was resolved first). The kept
+    key is judged as written, not on what was resolved first, also when the
+    object comes from a substitution, `a = ${t}`, or the field is read
+    through a copy, `d = { c = ${a} }`, `${?d.c.x}`). This includes the
+    look-back of `+=` (`a = ${U}`, `a.l += 1`). The kept
     `${U}` may still hold or hide the key. Through a copy
     (`c = ${a}`, `b = ${?c.x}`) py used to read an environment variable
     `c.x` or omit `b`, depending on line order. A key whose value ignores
