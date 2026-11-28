@@ -107,6 +107,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a lookup into an object above an unresolved entry finds its key
     (`a = ${U}`, `a = { x = 1 }`, `b = ${a.x}`: `b = 1`, and `${?a.x}` is
     present; before, `b` stayed unresolved or was absent);
+  - **BREAKING:** a lookup that the object above the unresolved entry cannot
+    answer raises `NotResolvedError` from `resolve()` itself, for `${?…}` as
+    for `${…}`, in every line order (as Lightbend 1.4.10's `NotResolved`;
+    xx.hocon resolution-model §8.2 / J7,
+    [xx.hocon#146](https://github.com/o3co/xx.hocon/issues/146)). That is
+    when the key is missing from the object (`a = ${U}`, `a = { y = 1 }`,
+    `b = ${?a.x}`) or its own value does not already ignore fallbacks:
+    `x = ${?unset}`, `x = { m = 1 }`, or `x = ${r}` even with `r = 5` (the
+    key is judged as written, not on what was resolved first, also when the
+    object comes from a substitution, `a = ${t}`, or the field is read
+    through a copy, `d = { c = ${a} }`, `${?d.c.x}`). This includes the
+    look-back of `+=` (`a = ${U}`, `a.l += 1`). The kept
+    `${U}` may still hold or hide the key. Through a copy
+    (`c = ${a}`, `b = ${?c.x}`) py used to read an environment variable
+    `c.x` or omit `b`, depending on line order. A key whose value ignores
+    fallbacks (`x = 1`) is still found, and a field whose top assignment is
+    the unresolved one (`a = { x = 1 }`, `a = ${U}`) is not an object, so
+    `${?a.x}` still reads the environment, and so does a longer path whose
+    middle key resolves to a non-object (`${?c.x.m}` with `x = ${r}`,
+    `r = 5`). `NotResolvedError` is a `ConfigError`, not a `ResolveError`:
+    code that catches only `ResolveError` around `resolve()` does not catch
+    it. **Workaround**: give the undefined substitution a value, or make it
+    optional (`${?U}`);
   - a concatenation with a field that keeps a list over an unresolved entry
     stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
     "cannot concatenate scalar with array" error).

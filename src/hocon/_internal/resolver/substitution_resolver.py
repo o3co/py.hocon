@@ -16,9 +16,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from ...errors import ResolveError
+from ...errors import NotResolvedError, ResolveError
 from .limits import Limits
-from .memo import Memo
+from .memo import Memo, RawSubstKey
 from .merge import Overlay, consolidate, fallback, fold_entries
 from .substituted import Substituted
 from .types import ResolveOptions
@@ -62,6 +62,15 @@ class _ReEntry(Exception):
         self.marker = marker
 
 
+class _KeptValueHides(Exception):  # noqa: N818 (internal signal, not an error)
+    """Raised by ``_child`` when a value kept unresolved may hold or hide the
+    key (§8.2, J7); ``path`` is the key's slot path."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.path = path
+
+
 class SubstitutionResolver:
     def __init__(
         self, root: Obj, opts: ResolveOptions, documents: Sequence[Obj] | None = None
@@ -84,6 +93,9 @@ class SubstitutionResolver:
         )
         self.use_env = opts.use_system_environment is not False
         self.allow_unresolved = bool(opts.allow_unresolved)
+        # §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
+        # result answers a restricted request then.
+        self.raw = 0
 
     def resolve(self) -> Val:
         """§3.1: the root object, resolved in the root view."""
@@ -114,12 +126,16 @@ class SubstitutionResolver:
                 return full
             # A full result answers a restricted request, except for presence:
             # a path the full result lacks (at any depth) is decided by the
-            # restricted walk, on the raw value (J2).
-            if has_path(full, restrict):
+            # restricted walk, on the raw value (J2); and never while a kept
+            # stack is walked again (J7).
+            if not self.raw and has_path(full, restrict):
                 return full
         key = (slot, id(st), below, restrict)
+        # A restricted request during the second descent (J7) reads that
+        # descent's own memo only, and writes to it.
+        raw = self.raw > 0 and restrict is not None
         if restrict is not None:
-            hit = self.memo.stack(key)
+            hit = self.memo.raw_stack(key) if raw else self.memo.stack(key)
             if hit is not None:
                 return hit
         # The walk (W1–W5): the entries top first, each folded under the
@@ -194,7 +210,10 @@ class SubstitutionResolver:
             # it kept.
             top = next((x for x in merged if isinstance(x, Unresolved)), None)
             result = Unresolved(top.value if top is not None else None, stack=merged)
-        self.memo.put_stack(key, st, result)
+        if raw:
+            self.memo.put_raw_stack(key, st, result)
+        else:
+            self.memo.put_stack(key, st, result)
         return result
 
     # ---------------------------------------------------------- §3.4 / §3.6 values
@@ -309,22 +328,36 @@ class SubstitutionResolver:
     @staticmethod
     def _child(v: Val, key: str, path: Path) -> Slot | None:
         """§3.4 ``child(v, key)``: descend one key of an object, or of the
-        object layers on top of a partial stack (§11 J1)."""
+        object layers on top of a partial stack (§11 J1).
+
+        Through a partial stack the key's stacks are folded top first, and the
+        walk stops once the fold ignores fallbacks (W1). Reaching a value kept
+        unresolved (§8.2) below an object first raises NotResolved: it may
+        still hold or hide the key (§11 J7, Lightbend's
+        ConfigDelayedMergeObject peek). The fold is judged on the stacks as
+        the restriction left them, never on a memoized result (§5.3); _find
+        turns ``_KeptValueHides`` into the user-facing error."""
         if isinstance(v, Obj):
             return v.get_field(key)
         if isinstance(v, Partial):
-            parts: list[Stack] = []
-            for layer in v.stack:
+            st: Stack | None = None
+            for i, layer in enumerate(v.stack):
                 if not isinstance(layer, Obj):
+                    if isinstance(layer, Unresolved) and i > 0:
+                        raise _KeptValueHides(path)
+                    # J1: a resolved non-object ends the objects (so does a
+                    # literal list holding an unresolved item, which a
+                    # restricted walk leaves a list); a non-object on top is
+                    # not an object (§3.3).
                     break
                 s = layer.get_field(key)
-                if s is not None:
-                    parts.append(s.stack)
-            if not parts:
+                if s is None:
+                    continue
+                st = s.stack if st is None else fallback(st, s.stack, synth=True)
+                if stack_ignores_fallbacks(st):
+                    break
+            if st is None:
                 return None
-            st = parts[0]
-            for p in parts[1:]:
-                st = fallback(st, p, synth=True)
             return Slot(key, st, path, True)
         return None
 
@@ -349,9 +382,22 @@ class SubstitutionResolver:
                 return slot, False
             # Only the ancestors are resolved, each restricted to the rest.
             v = self._value_of(slot, view, path[j + 1 :])
+            if not self.raw and _kept_unresolved(v):
+                # §5.3 / J7: a kept stack is judged on the stacks as the
+                # restriction leaves them, so descend again from the root with
+                # no full result answering at any level (what was resolved
+                # first must not matter).
+                self.raw += 1
+                try:
+                    return self._find(path, view, s)
+                finally:
+                    self.raw -= 1
             if isinstance(v, Missing):
                 return None, False
-            nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
+            try:
+                nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
+            except _KeptValueHides as e:
+                raise self._not_resolved(s, path, path[: j + 2], e.path) from None
             if nxt is None:
                 return None, False
             slot = nxt
@@ -364,11 +410,23 @@ class SubstitutionResolver:
         hit = self.memo.subst(s)
         if hit is not None:
             result, computed_in = hit
-            if not (restrict and isinstance(result, Obj) and not has_path(result, restrict)):
+            if not restrict or not (
+                (self.raw and _keyed(result))
+                or (isinstance(result, Obj) and not has_path(result, restrict))
+            ):
                 return result
             # §5.3 presence: decided by a restricted resolution in the view
-            # that produced the memoized result.
+            # that produced the memoized result. While find descends again
+            # through a kept stack, an object, a list or a kept stack never
+            # answers (§11 J7); a scalar or a value kept unresolved still does.
             view = computed_in
+        raw_key: RawSubstKey | None = None
+        if self.raw and restrict:
+            # J7: computed earlier in a second descent, in this view
+            raw_key = (id(s), view.key, restrict)
+            raw_hit = self.memo.raw_subst(raw_key)
+            if raw_hit is not None:
+                return raw_hit
         # §6.1: only document-slot mappings make a marker fresh (§3.5).
         marker = (id(s), view.slot_key)
         if marker in self.active:
@@ -422,6 +480,8 @@ class SubstitutionResolver:
         finally:
             self.active.discard(marker)
             self.limits.frame_finished()  # the outermost frame closes the region
+        if raw_key is not None and (not isinstance(r, Missing) or cycle_break):
+            self.memo.put_raw_subst(raw_key, s, r)
         if restrict is None or isinstance(r, Missing) or is_resolved(r):
             if self.memo.has_subst(s):  # first completed result wins
                 if restrict is None:
@@ -488,6 +548,31 @@ class SubstitutionResolver:
             return Unresolved(s)
         raise self._error(s, "could not resolve substitution")
 
+    def _not_resolved(
+        self, s: Subst, requested: Path, blocked: Path, slot_path: Path
+    ) -> NotResolvedError:
+        """§8.2 / J7: the lookup of ``s`` for ``requested`` met a value kept
+        unresolved below an object before the prefix ``blocked`` (whose slot
+        is ``slot_path``) was decided. ``.path`` is the requested path, as in
+        Lightbend's NotResolved."""
+        key = path_to_key(s.path) + ("[]" if s.list_suffix else "")
+        origin = f"{self.opts.origin_description}: " if self.opts.origin_description else ""
+        at = path_to_key(requested)
+        prefix = path_to_key(blocked)
+        where = ""
+        if slot_path != tuple(blocked):
+            where = f' (the value at "{path_to_key(slot_path)}")'
+        if tuple(blocked) == tuple(requested):
+            why = f"it{where} may be held or hidden"
+        else:
+            why = f'its prefix "{prefix}"{where} may be held or hidden'
+        return NotResolvedError(
+            at,
+            f"{origin}cannot resolve ${{{'?' if s.optional else ''}{key}}} at line {s.line}: "
+            f'"{at}" is not resolved, because {why} by a value kept unresolved '
+            "(allow_unresolved)",
+        )
+
     def _error(self, s: Subst, what: str, detail: str = "") -> ResolveError:
         key = path_to_key(s.path) + ("[]" if s.list_suffix else "")
         origin = f"{self.opts.origin_description}: " if self.opts.origin_description else ""
@@ -503,6 +588,27 @@ def _entries(r: Val) -> Stack:
     if isinstance(r, Unresolved) and r.stack is not None:
         return r.stack
     return [r]
+
+
+def _keyed(r: Result) -> bool:
+    """A memoized result that must not answer the second descent (§5.3, J7):
+    an object, a multi-entry stack (partial, or kept unresolved under
+    allow_unresolved), or a list (resolved, a list ignores fallbacks; the raw
+    list a restriction leaves may not, so it would stop the walk differently).
+    A scalar or a value kept unresolved still answers."""
+    return isinstance(r, (Obj, Partial, Lst)) or (
+        isinstance(r, Unresolved) and r.stack is not None
+    )
+
+
+def _kept_unresolved(v: Result) -> bool:
+    """§8.2: a partial stack with an object on top that keeps an unresolved
+    value below it (a kept stack)."""
+    return (
+        isinstance(v, Partial)
+        and isinstance(v.stack[0], Obj)
+        and any(isinstance(x, Unresolved) for x in v.stack[1:])
+    )
 
 
 def _shadowed(merged: Stack, e: Val) -> bool:

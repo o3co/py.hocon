@@ -490,7 +490,8 @@ from hocon import (
     PackageLookupError,  # include package(...) not found (subclass of ResolveError)
     ResolutionLimitError,  # runaway work after a cycle break (subclass of ResolveError)
     ConfigError,         # wrong type or missing path: .path
-    NotResolvedError,    # getter on an unresolved path (subclass of ConfigError)
+    NotResolvedError,    # getter on an unresolved path, or a lookup through a merge kept
+                         # unresolved under allow_unresolved (subclass of ConfigError)
 )
 ```
 
@@ -501,7 +502,7 @@ from hocon import (
 | `PackageLookupError` | `include package(...)` could not be located |
 | `ResolutionLimitError` | After an optional cycle broke, the resolve passed 100,000 lookups or 10,000 weight units per document value (xx.hocon resolution-model §10.3) |
 | `ConfigError` | Missing keys or type mismatches during value access; also raised by `parse`/`parse_file` for an array-root document (S3.5) |
-| `NotResolvedError` | Getter called on a path still holding an unresolved substitution |
+| `NotResolvedError` | Getter called on a path still holding an unresolved substitution; also raised by `resolve(allow_unresolved=True)` when a substitution looks a key up through a merge kept unresolved (xx.hocon resolution-model §8.2) |
 
 ## HOCON Examples
 
