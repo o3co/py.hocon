@@ -10,6 +10,13 @@ path"):
 - ``stack``: (slot, stack in the view, mappings at or below the slot,
   restriction) -> result of the stack walk (§5.3).
 
+Two more hold the restricted results computed while ``find`` looks a path
+through a kept stack up again (§5.3, §11 J7). Only that second descent reads
+them, and it reads nothing else for a restricted request:
+
+- ``raw_stack``: the same keys as ``stack``;
+- ``raw_subst``: (substitution, view, restriction) -> result.
+
 Abandoned work (§5.4) is discarded by rolling back to a :meth:`Memo.mark`:
 every write records its key in a journal, so a rollback costs only the
 entries written since the mark.
@@ -23,10 +30,12 @@ from typing import Any
 from .values import Path, Result, Slot, Stack, Subst, Val
 from .views import View, ViewKey
 
-__all__ = ["Memo", "StackKey"]
+__all__ = ["Memo", "RawSubstKey", "StackKey"]
 
 # (slot, id(stack), view mappings at or below the slot, restriction)
 StackKey = tuple[Slot, int, ViewKey, Path | None]
+# (id(subst), view mappings, restriction)
+RawSubstKey = tuple[int, ViewKey, Path]
 
 
 class Memo:
@@ -37,6 +46,9 @@ class Memo:
         self._concat: dict[tuple[int, ViewKey], tuple[Val, Val]] = {}
         # StackKey -> (result, stack); the stack is held so its id stays unique
         self._stack: dict[StackKey, tuple[Val, Stack]] = {}
+        # J7: the second descent's own restricted results (see the module doc)
+        self._raw_stack: dict[StackKey, tuple[Val, Stack]] = {}
+        self._raw_subst: dict[RawSubstKey, tuple[Subst, Result]] = {}
         self._journal: list[tuple[dict[Any, Any], Hashable]] = []
 
     # ---- §5.4 rollback
@@ -84,3 +96,19 @@ class Memo:
 
     def put_stack(self, key: StackKey, st: Stack, result: Val) -> None:
         self._write(self._stack, key, (result, st))
+
+    # ---- §5.3 / J7: the second descent through a kept stack
+
+    def raw_stack(self, key: StackKey) -> Val | None:
+        hit = self._raw_stack.get(key)
+        return hit[0] if hit is not None else None
+
+    def put_raw_stack(self, key: StackKey, st: Stack, result: Val) -> None:
+        self._write(self._raw_stack, key, (result, st))
+
+    def raw_subst(self, key: RawSubstKey) -> Result | None:
+        hit = self._raw_subst.get(key)
+        return hit[1] if hit is not None else None
+
+    def put_raw_subst(self, key: RawSubstKey, s: Subst, result: Result) -> None:
+        self._write(self._raw_subst, key, (s, result))

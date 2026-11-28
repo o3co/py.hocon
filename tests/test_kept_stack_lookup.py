@@ -9,14 +9,16 @@ NotResolvedError from ``resolve()`` itself, also for ``${?…}``. A memoized
 kept stack never answers the lookup, so the outcome does not depend on what
 was resolved first (line order). Before #146, ``b = ${?c.x}`` read an
 environment variable ``c.x`` when ``c`` was resolved first and was absent
-when ``b`` was. The cross-impl fixtures are deferred-resolution dr36–dr42.
+when ``b`` was. The cross-impl fixtures are deferred-resolution dr36–dr46.
 """
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from hocon import NotResolvedError, parse_string
+from hocon import ConfigError, NotResolvedError, ResolveError, parse_string
 
 
 def _resolve(text: str, env: dict[str, str] | None = None) -> object:
@@ -39,7 +41,26 @@ def test_issue_146_repro_is_not_resolved_in_both_orders(text: str, env: dict[str
     with pytest.raises(NotResolvedError) as e:
         _resolve(text, env)
     assert e.value.path == "c.x"
+    assert "${?c.x}" in str(e.value)
     assert "may hold or hide it" in str(e.value)
+    # A ConfigError, like every NotResolvedError, not a ResolveError.
+    assert isinstance(e.value, ConfigError)
+    assert not isinstance(e.value, ResolveError)
+
+
+def test_resolve_with_raises_it_too() -> None:
+    receiver = parse_string(KEPT + "\nb = ${?c.x}", resolve_substitutions=False)
+    with pytest.raises(NotResolvedError) as e:
+        receiver.resolve_with(parse_string("q = 1"), allow_unresolved=True)
+    assert e.value.path == "c.x"  # the lookup, not resolve_with's source precondition
+
+
+def test_the_error_names_the_lookup_and_the_blocked_value() -> None:
+    text = "t = {c = ${a}}\nt = ${t} {d = ${t}, c = 0}\na = ${U}\na = {x = ${?unset}}"
+    with pytest.raises(NotResolvedError) as e:
+        _resolve(text + "\nz = ${?t.d.c.x}")
+    assert e.value.path == "t.d.c.x"
+    assert '"t.c.x"' in str(e.value)
 
 
 @pytest.mark.parametrize(
@@ -140,6 +161,65 @@ def test_a_list_before_the_kept_value_ends_the_walk(text: str) -> None:
     # is absent in both orders (Lightbend reads the environment here).
     cfg = _resolve(text, {"c.x": "E"})
     assert not cfg.has("b")  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("below", ["a = ${V}x", "a = [1] ${V}"])
+def test_a_kept_concatenation_below_the_object_is_not_resolved(below: str) -> None:
+    # A concatenation kept unresolved is a kept value too; a literal list with
+    # an unresolved item is a list (J1, the test above).
+    for text in _orders(below + "\na = {y = 1}\nc = ${a}", "b = ${?c.x}"):
+        with pytest.raises(NotResolvedError):
+            _resolve(text)
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        "a = ${U}\na = {x = ${r}}\nr = 5\nc = ${a}",
+        "a = ${U}\na = ${t}\nt = {x = ${r}}\nr = 5\nd = {c = ${a}}",
+    ],
+)
+def test_the_environment_is_not_read_when_the_key_is_not_resolved(stack: str) -> None:
+    reader = "b = ${?c.x}" if "d = " not in stack else "b = ${?d.c.x}"
+    for text in _orders(stack, reader):
+        with pytest.raises(NotResolvedError):
+            _resolve(text, {"c.x": "E", "d.c.x": "E"})
+
+
+@pytest.mark.parametrize("reader", ["b = ${?a.x}", "b = ${?a.k.x}"])
+def test_the_second_descent_reuses_its_own_results(reader: str) -> None:
+    # A shared value (each t_i written twice over t_(i-1)) read through a kept
+    # stack: the second descent must memoize its own restricted results, or it
+    # takes 2^n lookups (about a minute at n = 22). Linear, it takes
+    # milliseconds.
+    lines = ["t0 = {x = 1}"]
+    for i in range(1, 23):
+        lines += [f"t{i} = ${{t{i - 1}}}", f"t{i} = ${{t{i - 1}}}"]
+    top = "a = ${t22}" if reader.endswith("a.x}") else "a = {k = ${t22}}"
+    text = "\n".join([*lines, "a = ${U}", top, reader])
+    start = time.process_time()
+    if reader.endswith("a.x}"):
+        assert _resolve(text).get_int("b") == 1  # type: ignore[attr-defined]
+    else:
+        with pytest.raises(NotResolvedError):
+            _resolve(text)
+    assert time.process_time() - start < 5
+
+
+CYCLIC = [
+    "a = ${c.a}\na.c.c : {c : ${?b.c.b} {c.a.c = {b : ${?b.b}} ${?b.a}}}",
+    "c.b += 1\nc = ${?a}",
+]
+
+
+@pytest.mark.parametrize("text", ["\n".join(CYCLIC), "\n".join(reversed(CYCLIC))])
+def test_the_second_descent_does_not_rerun_a_value_with_no_keys(text: str) -> None:
+    # The second descent reruns memoized objects and kept stacks, but a value
+    # with no keys (here ${c.a}, kept unresolved) still answers: rerunning it
+    # would meet substitutions still being resolved and turn the lookup into a
+    # cycle error in one order only. NotResolved in both orders, as Lightbend.
+    with pytest.raises(NotResolvedError):
+        _resolve(text, {"a.b": "EAB", "b": "EB"})
 
 
 def test_strict_resolve_is_unchanged() -> None:

@@ -124,8 +124,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `c.x` or omit `b`, depending on line order. A key whose value ignores
     fallbacks (`x = 1`) is still found, and a field whose top assignment is
     the unresolved one (`a = { x = 1 }`, `a = ${U}`) is not an object, so
-    `${?a.x}` still reads the environment. **Workaround**: give the
-    undefined substitution a value, or make it optional (`${?U}`);
+    `${?a.x}` still reads the environment, and so does a longer path whose
+    middle key resolves to a non-object (`${?c.x.m}` with `x = ${r}`,
+    `r = 5`). `NotResolvedError` is a `ConfigError`, not a `ResolveError`:
+    code that catches only `ResolveError` around `resolve()` does not catch
+    it. **Workaround**: give the undefined substitution a value, or make it
+    optional (`${?U}`);
   - a concatenation with a field that keeps a list over an unresolved entry
     stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
     "cannot concatenate scalar with array" error).

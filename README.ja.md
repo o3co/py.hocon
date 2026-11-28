@@ -489,7 +489,7 @@ from hocon import (
 | `PackageLookupError` | `include package(...)` が見つからない |
 | `ResolutionLimitError` | optional な循環が打ち切られた後、解決が 100,000 回の lookup か文書の値 1 つあたり 10,000 の重みを超えた (xx.hocon resolution-model §10.3) |
 | `ConfigError` | 値アクセス時のキー不在や型不一致。配列がルートの文書 (S3.5) では `parse` / `parse_file` も送出する |
-| `NotResolvedError` | 未解決の置換を持つパスに getter を呼んだ |
+| `NotResolvedError` | 未解決の置換を持つパスに getter を呼んだ。`allow_unresolved` で未解決のまま残ったマージを通るパスを置換が参照したときは `resolve()` も送出する |
 
 ## HOCON の例
 
