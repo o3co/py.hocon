@@ -127,6 +127,7 @@ class SubstitutionResolver:
         if slot.synth and len(st) > 1:
             st = self.interned.setdefault(tuple(id(x) for x in st), st)
         merged: Stack | None = None
+        owned = False  # merged is a list of this walk's own
         own: Overlay | None = None  # the walk's own merge overlay (§10.2)
         r: Result
         for i, e in enumerate(st):
@@ -153,7 +154,7 @@ class SubstitutionResolver:
                 continue
             rs = _entries(r)
             if merged is None:
-                merged = rs
+                merged, owned = rs, False
             elif (
                 len(merged) == 1
                 and len(rs) == 1
@@ -164,10 +165,22 @@ class SubstitutionResolver:
                 # F5 object over object: one overlay per walk, extended in place.
                 if merged[0] is not own:
                     own = Overlay([merged[0]])
-                    merged = [own]
+                    merged, owned = [own], True
                 own.append(rs[0])
+            elif (
+                len(merged) > 1
+                or len(rs) > 1
+                or isinstance(rs[0], Unresolved)
+                or isinstance(merged[0], Unresolved)
+            ):
+                # F3 / F4 / F7 append (F2 cannot apply: W1 cut above), into a
+                # list of the walk's own, so a long stack is not copied per
+                # entry (§10.2).
+                if not owned:
+                    merged, owned = list(merged), True
+                merged.extend(rs)
             else:
-                merged = fallback(merged, rs, synth=True)
+                merged, owned = fallback(merged, rs, synth=True), False
         if merged is None:
             return MISSING
         result: Val

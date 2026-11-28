@@ -238,6 +238,8 @@ def _partial(doc: str) -> hocon.Config:
         "a = ${U}\na = {x = 1}\nb = ${?a.x}\n",
         "a = ${U}\na = {x = 1}\nc = ${a}\nb = ${c.x}\n",
         "b = ${c.x}\nc = ${a}\na = ${U}\na = {x = 1}\n",
+        "a0 = ${U}\na0 = {x = 1}\na1 = ${a0}\na1 = {w = 2}\nb = ${a1.x}\n",
+        "b = ${a1.x}\na0 = ${U}\na0 = {x = 1}\na1 = ${a0}\na1 = {w = 2}\n",
     ],
 )
 def test_lookup_into_an_object_under_an_unresolved_entry(doc: str) -> None:
@@ -260,6 +262,64 @@ def test_concatenation_with_a_kept_list_stack_stays_unresolved() -> None:
     assert not cfg.is_resolved()
     with pytest.raises(hocon.NotResolvedError):
         cfg.get("b")
+
+
+def _alias_chain(n: int, lead: str = "a0 = ${U}\na0 = {z = 0}\n", wrap: bool = False) -> str:
+    # a_i written twice over a_(i-1): each field keeps the whole stack of the
+    # one before, twice.
+    first = "a{i} = {{y = ${{a{j}}}}}\n" if wrap else "a{i} = ${{a{j}}}\n"
+    return lead + "".join(
+        (first + "a{i} = ${{a{j}}}\n").format(i=i, j=i - 1) for i in range(1, n + 1)
+    )
+
+
+_REGION = "r = ${?t}\nt = [${?r}, %s]\n"
+
+
+@pytest.mark.parametrize(
+    ("doc", "lookups", "weight"),
+    [
+        (_REGION % "${a6}" + _alias_chain(6), 14, 778),
+        (_REGION % "${a6}" + _alias_chain(6, wrap=True), 14, 1018),
+        (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 778),
+        (_REGION % "${a4} ${a4}" + _alias_chain(4, 'a0 = "s"\na0 = ${U}\n'), 7, 28),
+        (_REGION % "${a3}" + _alias_chain(3, "a0 = [1]\na0 = [${U}]\n"), 5, 27),
+        # A kept stack walked again entry by entry: objects at its edge merge
+        # (F5), and the entries in it are resolved again (§5.5).
+        (
+            "a = ${U}\na = {z = 0}\np.b = {x = ${a}}\np.b = {x = {w = 3}}\n" + _REGION % "${p.b}",
+            1,
+            11,
+        ),
+        (
+            "s = {f = 5}\ns = {f = ${U}}\na = ${U}\na = ${s}\n"
+            + "p.b.x = {w = 1}\np.b.x = ${a}\n"
+            + _REGION % "${p.b}",
+            2,
+            18,
+        ),
+        (
+            "a0 = ${U}\na0 = {k = 5}\na0 = {k = {y = 1}}\n"
+            + "p.a1 = ${a0}\np.a1 = {w = 2}\nq = ${p}\n"
+            + _REGION % "${q.a1}",
+            2,
+            22,
+        ),
+    ],
+)
+def test_kept_stacks_count_as_the_reference_model(
+    doc: str, lookups: int, weight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _record_limits(monkeypatch)
+    _partial(doc)
+    assert (seen[-1]._lookups, seen[-1]._weight) == (lookups, weight)
+
+
+def test_a_kept_stack_walked_again_flags_a_resolved_object() -> None:
+    # [{w = 3}, [${U}], {}] walked again: F6 flags {w = 3} over the list and
+    # the walk stops, so c.x is final (as in the reference model).
+    cfg = _partial("a = {}\na = [${U}]\np.b = {x = ${a}}\np.b = {x = {w = 3}}\nc = ${p.b}\n")
+    assert cfg.get("c.x.w") == 3
 
 
 def test_unresolved_ring_stops_on_weight() -> None:
