@@ -417,8 +417,8 @@ class SubstitutionResolver:
                 return result
             # §5.3 presence: decided by a restricted resolution in the view
             # that produced the memoized result. While find descends again
-            # through a kept stack, an object or a kept stack never answers
-            # (§11 J7); a value with no keys still does.
+            # through a kept stack, an object, a list or a kept stack never
+            # answers (§11 J7); a scalar or a value kept unresolved still does.
             view = computed_in
         raw_key: RawSubstKey | None = None
         if self.raw and restrict:
@@ -582,9 +582,14 @@ def _entries(r: Val) -> Stack:
 
 
 def _keyed(r: Result) -> bool:
-    """A result a restricted request could find keys in: an object, or a
-    multi-entry stack (partial, or kept unresolved under allow_unresolved)."""
-    return isinstance(r, (Obj, Partial)) or (isinstance(r, Unresolved) and r.stack is not None)
+    """A memoized result that must not answer the second descent (§5.3, J7):
+    an object, a multi-entry stack (partial, or kept unresolved under
+    allow_unresolved), or a list (resolved, a list ignores fallbacks; the raw
+    list a restriction leaves may not, so it would stop the walk differently).
+    A scalar or a value kept unresolved still answers."""
+    return isinstance(r, (Obj, Partial, Lst)) or (
+        isinstance(r, Unresolved) and r.stack is not None
+    )
 
 
 def _kept_unresolved(v: Result) -> bool:

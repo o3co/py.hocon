@@ -9,7 +9,7 @@ NotResolvedError from ``resolve()`` itself, also for ``${?…}``. A memoized
 kept stack never answers the lookup, so the outcome does not depend on what
 was resolved first (line order). Before #146, ``b = ${?c.x}`` read an
 environment variable ``c.x`` when ``c`` was resolved first and was absent
-when ``b`` was. The cross-impl fixtures are deferred-resolution dr36–dr46.
+when ``b`` was. The cross-impl fixtures are deferred-resolution dr36–dr48.
 """
 
 from __future__ import annotations
@@ -204,6 +204,16 @@ def test_the_second_descent_reuses_its_own_results(reader: str) -> None:
         with pytest.raises(NotResolvedError):
             _resolve(text)
     assert time.process_time() - start < 5
+
+
+@pytest.mark.parametrize("via", ["c.x.y", "d.c.x.y"])
+def test_a_memoized_list_does_not_answer_the_second_descent(via: str) -> None:
+    # `[5]` ignores fallbacks, the raw `[${r}]` does not: with the reader last
+    # the memoized ${s} must not cut x (dr47 / dr48).
+    stack = "a = ${U}\na = {x = ${s}}\ns = [${r}]\nr = 5\nc = ${a}\nd = {c = ${a}}"
+    for text in _orders(stack, "b = ${?" + via + "}"):
+        with pytest.raises(NotResolvedError):
+            _resolve(text)
 
 
 CYCLIC = [
