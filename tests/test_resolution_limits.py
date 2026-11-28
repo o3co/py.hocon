@@ -225,6 +225,43 @@ def test_entries_under_an_unresolved_one_are_still_resolved(doc: str) -> None:
         cfg.resolve(allow_unresolved=True, use_system_environment=False)
 
 
+def _partial(doc: str) -> hocon.Config:
+    cfg = hocon.parse(doc, env={}, resolve_substitutions=False)
+    return cfg.resolve(allow_unresolved=True, use_system_environment=False)
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "a = ${U}\na = {x = 1}\nb = ${a.x}\n",
+        "b = ${a.x}\na = ${U}\na = {x = 1}\n",
+        "a = ${U}\na = {x = 1}\nb = ${?a.x}\n",
+        "a = ${U}\na = {x = 1}\nc = ${a}\nb = ${c.x}\n",
+        "b = ${c.x}\nc = ${a}\na = ${U}\na = {x = 1}\n",
+    ],
+)
+def test_lookup_into_an_object_under_an_unresolved_entry(doc: str) -> None:
+    # The walk keeps the object under ${U}, so a lookup of a.x finds it (as
+    # the reference model and Lightbend 1.4.10 do), in either order.
+    assert _partial(doc).get("b") == 1
+
+
+def test_lookup_into_an_object_over_an_unresolved_entry_stays_unresolved() -> None:
+    # ${U} is on top: it may still replace the object, so b is not final.
+    cfg = _partial("a = {x = 1}\nb = ${a.x}\na = ${U}\n")
+    with pytest.raises(hocon.NotResolvedError):
+        cfg.get("b")
+
+
+def test_concatenation_with_a_kept_list_stack_stays_unresolved() -> None:
+    # The field keeps [${U}] over [1]; a concatenation with it stays
+    # unresolved instead of failing as a scalar next to a list.
+    cfg = _partial("a = [1]\na = [${U}]\nb = ${a} [2]\n")
+    assert not cfg.is_resolved()
+    with pytest.raises(hocon.NotResolvedError):
+        cfg.get("b")
+
+
 def test_unresolved_ring_stops_on_weight() -> None:
     # limit_probes ring_str_unresolved20: a doubling ring that also carries an
     # undefined required reference. Under allow_unresolved each lap keeps
@@ -246,6 +283,10 @@ _S99 = 's = "' + "x" * 99 + '"\n'
         ("r = ${?t}\nt = [${?r}, ${a}]\na = ${U} x\n", 8),
         ("r = ${?t}\nt = [${?r}, ${a}]\na = ${U} ${s}\n" + _S99, 29),
         ("r = ${?t}\nt = [${?r}, ${b}]\nb = [${a}, ${a}]\na = ${U} ${s} ${s}\n" + _S99, 126),
+        # A field that keeps an unresolved stack, inside a looked-up object:
+        # the object weighs each entry the field keeps.
+        ("a = ${?b}\nb = {q = 0} ${?a} ${o}\no = {f = {p = 1}, f = ${U}}\n", 12),
+        ("a = ${?b}\nb = [${?a}, ${o}]\no = [1]\no = [${U}]\n", 12),
     ],
 )
 def test_unresolved_weight_as_the_reference_model_counts(

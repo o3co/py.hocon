@@ -96,8 +96,8 @@ def fold_into(st: Stack, nxt: Stack) -> Stack:
     if (
         len(st) > 1
         or len(nxt) > 1
-        or isinstance(nxt[0], (Subst, Concat))
-        or isinstance(st[0], (Subst, Concat))
+        or isinstance(nxt[0], (Subst, Concat, Unresolved))
+        or isinstance(st[0], (Subst, Concat, Unresolved))
     ):
         st.extend(nxt)
         return st
@@ -111,7 +111,7 @@ def fold_entries(entries: Stack) -> Stack:
     for v in entries[1:]:
         if stack_ignores_fallbacks(m):  # F2: nothing below is kept
             break
-        if len(m) > 1 or isinstance(m[0], (Subst, Concat)):  # F3 / F4
+        if len(m) > 1 or isinstance(m[0], (Subst, Concat, Unresolved)):  # F3 / F4
             m.append(v)
         else:
             m = list(fallback(m, [v], synth=True))

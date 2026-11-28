@@ -99,8 +99,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   concatenation of a list with an object that is not resolved yet (before, a
   type error). A type mismatch that is already certain still raises. The
   entries under an unresolved one are still resolved, as Lightbend 1.4.10
-  resolves the rest of a delayed merge, so a type error among them raises
-  (`a = ${l} ${o}` with `l` a list and `o` an object, then `a = ${U}`).
+  resolves the rest of a delayed merge (and at the same cost):
+  - a type error among them raises (`a = ${l} ${o}` with `l` a list and `o`
+    an object, then `a = ${U}`);
+  - so does a cycle among them (`a = ${b}`, `a = ${U}`, `b = ${a}`), as a
+    cycle under a resolved entry already did; Lightbend leaves it unresolved;
+  - a lookup into an object above an unresolved entry finds its key
+    (`a = ${U}`, `a = { x = 1 }`, `b = ${a.x}`: `b = 1`, and `${?a.x}` is
+    present; before, `b` stayed unresolved or was absent);
+  - a concatenation with a field that keeps a list over an unresolved entry
+    stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
+    "cannot concatenate scalar with array" error).
 
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
