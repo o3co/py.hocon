@@ -80,9 +80,15 @@ class NotResolvedError(ConfigError):
     """Raised when a getter is called on a Config whose value (or any transitive
     parent) contains an unresolved substitution placeholder. E12 decision 12.
 
+    ``resolve(allow_unresolved=True)`` raises it too, when a substitution looks
+    a key up through a merge stack kept unresolved and cannot tell whether the
+    kept value holds or hides the key (resolution-model §8.2, J7).
+
     Detect with ``isinstance(err, NotResolvedError)``; it also passes
     ``isinstance(err, ConfigError)``.
     """
 
-    def __init__(self, path: str) -> None:
-        super().__init__(f'value at path "{path}" is not resolved (call resolve() first)', path)
+    def __init__(self, path: str, message: str | None = None) -> None:
+        super().__init__(
+            message or f'value at path "{path}" is not resolved (call resolve() first)', path
+        )

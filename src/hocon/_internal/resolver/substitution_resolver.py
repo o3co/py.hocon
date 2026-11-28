@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from ...errors import ResolveError
+from ...errors import NotResolvedError, ResolveError
 from .limits import Limits
 from .memo import Memo
 from .merge import Overlay, consolidate, fallback, fold_entries
@@ -309,22 +309,38 @@ class SubstitutionResolver:
     @staticmethod
     def _child(v: Val, key: str, path: Path) -> Slot | None:
         """§3.4 ``child(v, key)``: descend one key of an object, or of the
-        object layers on top of a partial stack (§11 J1)."""
+        object layers on top of a partial stack (§11 J1).
+
+        Through a partial stack the key's stacks are folded top first, and the
+        walk stops once the fold ignores fallbacks (W1). Reaching a value kept
+        unresolved (§8.2) below an object first raises NotResolved: it may
+        still hold or hide the key (§11 J7, Lightbend's
+        ConfigDelayedMergeObject peek). The fold is judged on the raw stacks
+        the restriction left, never on a memoized result (§5.3)."""
         if isinstance(v, Obj):
             return v.get_field(key)
         if isinstance(v, Partial):
-            parts: list[Stack] = []
-            for layer in v.stack:
+            st: Stack | None = None
+            for i, layer in enumerate(v.stack):
                 if not isinstance(layer, Obj):
+                    if isinstance(layer, Unresolved) and i > 0:
+                        key_path = path_to_key(path)
+                        raise NotResolvedError(
+                            key_path,
+                            f'value at path "{key_path}" is not resolved: a value kept '
+                            "unresolved below it may hold or hide it",
+                        )
+                    # J1: a resolved non-object (or an unresolved list) ends
+                    # the objects; a non-object on top is not an object (§3.3).
                     break
                 s = layer.get_field(key)
-                if s is not None:
-                    parts.append(s.stack)
-            if not parts:
+                if s is None:
+                    continue
+                st = s.stack if st is None else fallback(st, s.stack, synth=True)
+                if stack_ignores_fallbacks(st):
+                    break
+            if st is None:
                 return None
-            st = parts[0]
-            for p in parts[1:]:
-                st = fallback(st, p, synth=True)
             return Slot(key, st, path, True)
         return None
 
@@ -364,10 +380,13 @@ class SubstitutionResolver:
         hit = self.memo.subst(s)
         if hit is not None:
             result, computed_in = hit
-            if not (restrict and isinstance(result, Obj) and not has_path(result, restrict)):
+            if not restrict or not (
+                _kept(result) or (isinstance(result, Obj) and not has_path(result, restrict))
+            ):
                 return result
             # §5.3 presence: decided by a restricted resolution in the view
-            # that produced the memoized result.
+            # that produced the memoized result. A kept stack is always walked
+            # again, so the key is judged on its raw stack (§11 J7).
             view = computed_in
         # §6.1: only document-slot mappings make a marker fresh (§3.5).
         marker = (id(s), view.slot_key)
@@ -503,6 +522,12 @@ def _entries(r: Val) -> Stack:
     if isinstance(r, Unresolved) and r.stack is not None:
         return r.stack
     return [r]
+
+
+def _kept(r: Result) -> bool:
+    """A multi-entry result: an unresolved stack kept under allow_unresolved
+    (§8.2), or a partial stack."""
+    return isinstance(r, Partial) or (isinstance(r, Unresolved) and r.stack is not None)
 
 
 def _shadowed(merged: Stack, e: Val) -> bool:
