@@ -397,7 +397,7 @@ class SubstitutionResolver:
             try:
                 nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
             except _KeptValueHides as e:
-                raise self._not_resolved(s, path[: j + 2], e.path) from None
+                raise self._not_resolved(s, path, path[: j + 2], e.path) from None
             if nxt is None:
                 return None, False
             slot = nxt
@@ -548,20 +548,29 @@ class SubstitutionResolver:
             return Unresolved(s)
         raise self._error(s, "could not resolve substitution")
 
-    def _not_resolved(self, s: Subst, looked_up: Path, slot_path: Path) -> NotResolvedError:
-        """§8.2 / J7: the lookup of ``s`` met a value kept unresolved below an
-        object before ``looked_up`` (whose slot is ``slot_path``) was decided."""
+    def _not_resolved(
+        self, s: Subst, requested: Path, blocked: Path, slot_path: Path
+    ) -> NotResolvedError:
+        """§8.2 / J7: the lookup of ``s`` for ``requested`` met a value kept
+        unresolved below an object before the prefix ``blocked`` (whose slot
+        is ``slot_path``) was decided. ``.path`` is the requested path, as in
+        Lightbend's NotResolved."""
         key = path_to_key(s.path) + ("[]" if s.list_suffix else "")
         origin = f"{self.opts.origin_description}: " if self.opts.origin_description else ""
-        at = path_to_key(looked_up)
+        at = path_to_key(requested)
+        prefix = path_to_key(blocked)
         where = ""
-        if slot_path != tuple(looked_up):
+        if slot_path != tuple(blocked):
             where = f' (the value at "{path_to_key(slot_path)}")'
+        if tuple(blocked) == tuple(requested):
+            why = f"it{where} may be held or hidden"
+        else:
+            why = f'its prefix "{prefix}"{where} may be held or hidden'
         return NotResolvedError(
             at,
             f"{origin}cannot resolve ${{{'?' if s.optional else ''}{key}}} at line {s.line}: "
-            f'"{at}"{where} is not resolved, because a value kept unresolved below it '
-            "may hold or hide it (allow_unresolved)",
+            f'"{at}" is not resolved, because {why} by a value kept unresolved '
+            "(allow_unresolved)",
         )
 
     def _error(self, s: Subst, what: str, detail: str = "") -> ResolveError:

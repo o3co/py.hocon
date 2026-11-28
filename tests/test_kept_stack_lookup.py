@@ -42,7 +42,7 @@ def test_issue_146_repro_is_not_resolved_in_both_orders(text: str, env: dict[str
         _resolve(text, env)
     assert e.value.path == "c.x"
     assert "${?c.x}" in str(e.value)
-    assert "may hold or hide it" in str(e.value)
+    assert "may be held or hidden by a value kept unresolved" in str(e.value)
     # A ConfigError, like every NotResolvedError, not a ResolveError.
     assert isinstance(e.value, ConfigError)
     assert not isinstance(e.value, ResolveError)
@@ -60,7 +60,48 @@ def test_the_error_names_the_lookup_and_the_blocked_value() -> None:
     with pytest.raises(NotResolvedError) as e:
         _resolve(text + "\nz = ${?t.d.c.x}")
     assert e.value.path == "t.d.c.x"
-    assert '"t.c.x"' in str(e.value)
+    assert str(e.value) == (
+        'cannot resolve ${?t.d.c.x} at line 5: "t.d.c.x" is not resolved, because it '
+        '(the value at "t.c.x") may be held or hidden by a value kept unresolved '
+        "(allow_unresolved)"
+    )
+
+
+KEPT_DEEP = "a = ${U}\na = {x = {m = {n = 1}}}\nc = ${a}"
+
+
+@pytest.mark.parametrize(
+    ("reader", "path", "why"),
+    [
+        # the last segment is blocked
+        ("${?c.x}", "c.x", "it may be held or hidden"),
+        # an intermediate segment is blocked: .path is still the requested path,
+        # as in Lightbend ("c.x.y has not been resolved", dr48)
+        ("${?c.x.m}", "c.x.m", 'its prefix "c.x" may be held or hidden'),
+        ("${?c.x.m.n}", "c.x.m.n", 'its prefix "c.x" may be held or hidden'),
+        ("${c.x.m.n}", "c.x.m.n", 'its prefix "c.x" may be held or hidden'),
+    ],
+)
+def test_the_error_path_is_the_requested_path(reader: str, path: str, why: str) -> None:
+    for text in _orders(KEPT_DEEP, "b = " + reader):
+        with pytest.raises(NotResolvedError) as e:
+            _resolve(text, {"c.x.m": "E"})
+        assert e.value.path == path
+        line = 1 if text.startswith("b = ") else 4
+        assert str(e.value) == (
+            f'cannot resolve {reader} at line {line}: "{path}" is not resolved, because '
+            f"{why} by a value kept unresolved (allow_unresolved)"
+        )
+
+
+def test_the_error_carries_the_origin_description() -> None:
+    cfg = parse_string(
+        KEPT_DEEP + "\nb = ${?c.x.m}", resolve_substitutions=False, origin_description="app.conf"
+    )
+    with pytest.raises(NotResolvedError) as e:
+        cfg.resolve(allow_unresolved=True)
+    assert str(e.value).startswith("app.conf: cannot resolve ${?c.x.m} at line 4: ")
+    assert e.value.path == "c.x.m"
 
 
 @pytest.mark.parametrize(
