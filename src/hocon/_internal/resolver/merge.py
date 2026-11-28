@@ -43,6 +43,7 @@ __all__ = [
     "fallback",
     "fold_entries",
     "fold_into",
+    "is_whitespace_string",
     "join",
     "merge_included",
 ]
@@ -66,7 +67,7 @@ def fallback(
     if len(top) > 1:  # F3
         return top + existing
     t = top[0]
-    if len(existing) > 1 or isinstance(existing[0], (Subst, Concat)):  # F4
+    if len(existing) > 1 or isinstance(existing[0], (Subst, Concat, Unresolved)):  # F4
         return [t, *existing]
     e = existing[0]
     if isinstance(t, Obj) and isinstance(e, Obj):  # F5
@@ -95,8 +96,8 @@ def fold_into(st: Stack, nxt: Stack) -> Stack:
     if (
         len(st) > 1
         or len(nxt) > 1
-        or isinstance(nxt[0], (Subst, Concat))
-        or isinstance(st[0], (Subst, Concat))
+        or isinstance(nxt[0], (Subst, Concat, Unresolved))
+        or isinstance(st[0], (Subst, Concat, Unresolved))
     ):
         st.extend(nxt)
         return st
@@ -110,7 +111,7 @@ def fold_entries(entries: Stack) -> Stack:
     for v in entries[1:]:
         if stack_ignores_fallbacks(m):  # F2: nothing below is kept
             break
-        if len(m) > 1 or isinstance(m[0], (Subst, Concat)):  # F3 / F4
+        if len(m) > 1 or isinstance(m[0], (Subst, Concat, Unresolved)):  # F3 / F4
             m.append(v)
         else:
             m = list(fallback(m, [v], synth=True))
@@ -303,6 +304,16 @@ def _is_whitespace(c: str) -> bool:
     return c in _JAVA_WS or c == "﻿" or unicodedata.category(c) in ("Zs", "Zl", "Zp")
 
 
+def is_whitespace_string(v: Val) -> bool:
+    """An unquoted string of whitespace only: what §1.3 rule 3 drops after a
+    list or an object."""
+    return (
+        isinstance(v, Scalar)
+        and v.is_unquoted_string()
+        and all(_is_whitespace(c) for c in v.raw)
+    )
+
+
 def _numeric_obj_to_list(o: Obj) -> Lst | None:
     """S15.3–S15.5 numeric-key conversion of a resolved object: the values of
     the canonical non-negative integer keys, in key order. None when no key is
@@ -374,12 +385,7 @@ def join(
     # Rule 3: only unquoted whitespace after a list or an object is dropped,
     # at parse time and when resolving alike (E5; Lightbend 1.4.10). Any other
     # text there falls through to rule 4, a type error.
-    if (
-        isinstance(left, (Lst, Obj))
-        and isinstance(right, Scalar)
-        and right.is_unquoted_string()
-        and all(_is_whitespace(c) for c in right.raw)
-    ):
+    if isinstance(left, (Lst, Obj)) and is_whitespace_string(right):
         return
     # Rule 4: both are rendered to strings and joined.
     if not isinstance(left, Scalar) or not isinstance(right, Scalar):
