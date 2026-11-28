@@ -183,8 +183,9 @@ class Limits:
 
     def _parts(self, v: Val) -> list[Val]:
         """What a value's written-out weight adds to its own: a list's items,
-        every entry of an object's slots, the pieces an unresolved value
-        keeps (allow_unresolved: an unresolved substitution keeps none)."""
+        every entry of an object's slots, what an unresolved value keeps
+        (allow_unresolved: a concatenation its resolved pieces, a merge stack
+        its entries, an unresolved substitution nothing)."""
         if isinstance(v, Lst):
             return v.items
         if isinstance(v, Obj):
@@ -193,6 +194,8 @@ class Limits:
             kept = self._kept.get(id(v))
             if kept is not None:
                 return kept[1]
+            if v.stack is not None:  # a merge stack: every entry it kept
+                return v.stack
             return v.pieces or []
         return []
 

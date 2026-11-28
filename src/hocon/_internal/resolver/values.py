@@ -289,18 +289,30 @@ class Partial:
 
 class Unresolved:
     """What stays unresolved under ``allow_unresolved`` (§8.2): an undefined
-    required substitution, or a concatenation holding one. It absorbs the
-    field or list item it appears in. ``value`` is the model value that could
-    not be resolved. For a concatenation, ``pieces`` are its pieces joined as
-    far as they go; a concatenation it is substituted into joins them again,
-    so a type error among known pieces still raises (as in Lightbend, which
-    flattens a partial concatenation)."""
+    required substitution, a concatenation holding one, or a merge stack
+    holding one. It absorbs the list item it appears in. ``value`` is the
+    model value that could not be resolved (None for a merge stack whose
+    unresolved part is nested in an entry). For a concatenation, ``pieces``
+    are its pieces joined as far as they go; a concatenation it is
+    substituted into joins them again, so a type error among known pieces
+    still raises (as in Lightbend, which flattens a partial concatenation).
+    For a merge stack, ``stack`` is every entry an unrestricted walk kept,
+    top first: entries stay apart only when one is or holds something
+    unresolved, which neither merges nor ends the walk (§3.2; Lightbend's
+    delayed merge goes on below it too). A field keeps them as its stack."""
 
-    __slots__ = ("pieces", "value")
+    __slots__ = ("pieces", "stack", "value")
 
-    def __init__(self, value: Subst | Concat, pieces: list[Val] | None = None) -> None:
+    def __init__(
+        self,
+        value: Subst | Concat | None,
+        pieces: list[Val] | None = None,
+        *,
+        stack: list[Val] | None = None,
+    ) -> None:
         self.value = value
         self.pieces = pieces
+        self.stack = stack
 
 
 class Missing:

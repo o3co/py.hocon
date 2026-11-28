@@ -151,9 +151,7 @@ class SubstitutionResolver:
                 r = self._resolve(e, view, restrict)
             if isinstance(r, Missing):  # W5: a missing entry contributes nothing
                 continue
-            if isinstance(r, Unresolved):  # allow_unresolved: the field stays unresolved
-                return r
-            rs: Stack = r.stack if isinstance(r, Partial) else [r]
+            rs = _entries(r)
             if merged is None:
                 merged = rs
             elif (
@@ -172,7 +170,17 @@ class SubstitutionResolver:
                 merged = fallback(merged, rs, synth=True)
         if merged is None:
             return MISSING
-        result = merged[0] if len(merged) == 1 else Partial(merged)
+        result: Val
+        if len(merged) == 1:
+            result = merged[0]
+        elif restrict is not None:
+            result = Partial(merged)
+        else:
+            # Unrestricted, entries stay apart only when one is unresolved
+            # (allow_unresolved): the stack stays unresolved, with every entry
+            # it kept.
+            top = next((x for x in merged if isinstance(x, Unresolved)), None)
+            result = Unresolved(top.value if top is not None else None, stack=merged)
         self.memo.put_stack(key, st, result)
         return result
 
@@ -212,7 +220,7 @@ class SubstitutionResolver:
                     continue
                 r = self._value_of(s, view, None)
                 if not isinstance(r, Missing):
-                    out[k] = Slot(k, [r], s.path)
+                    out[k] = Slot(k, _entries(r), s.path)
             return Obj(out, o.flag)
         # §3.4: only key k changes, as a patch of the original (§10.2). An
         # EMPTY slot stays, so that find reaches it.
@@ -234,7 +242,7 @@ class SubstitutionResolver:
         r = self._value_of(child, view, rest)
         if isinstance(r, Missing):
             return Patch(o, k, None)
-        return Patch(o, k, Slot(k, r.stack if isinstance(r, Partial) else [r], child.path, True))
+        return Patch(o, k, Slot(k, _entries(r), child.path, True))
 
     def _resolve_concat(self, c: Concat, view: View) -> Result:
         """§1.3 with the concatenation memo of §5.2. Pieces resolve
@@ -472,6 +480,16 @@ class SubstitutionResolver:
         origin = f"{self.opts.origin_description}: " if self.opts.origin_description else ""
         message = f"{origin}{what}: ${{{key}}}" + (f" {detail}" if detail else "")
         return ResolveError(message, key, s.line, s.col)
+
+
+def _entries(r: Val) -> Stack:
+    """A walk's result as stack entries: a multi-entry result (a partial
+    stack, or an unresolved one) gives its entries."""
+    if isinstance(r, Partial):
+        return r.stack
+    if isinstance(r, Unresolved) and r.stack is not None:
+        return r.stack
+    return [r]
 
 
 def _shadowed(merged: Stack, e: Val) -> bool:

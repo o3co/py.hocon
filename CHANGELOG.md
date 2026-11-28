@@ -97,7 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   required substitution is unresolved as a whole (`a = ${nope}`,
   `a = { x = 1 }`: `a` is unresolved; before, `a = { x: 1 }`), and so is a
   concatenation of a list with an object that is not resolved yet (before, a
-  type error). A type mismatch that is already certain still raises.
+  type error). A type mismatch that is already certain still raises. The
+  entries under an unresolved one are still resolved, as Lightbend 1.4.10
+  resolves the rest of a delayed merge, so a type error among them raises
+  (`a = ${l} ${o}` with `l` a list and `o` an object, then `a = ${U}`).
 
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
@@ -107,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may start at most 100,000 lookups and build at most 10,000 weight units per
   value of the document (a value weighs 1, plus 1 per 16 UTF-8 bytes of scalar
   text; keys weigh nothing; under `allow_unresolved` an unresolved value
-  weighs 1 plus the pieces it keeps; for `resolve_with` the receiver's values
+  weighs 1 plus what it keeps: a concatenation each resolved piece, a field
+  every entry of its stack; for `resolve_with` the receiver's values
   and the source's count). Past either limit it fails with the new
   `hocon.ResolutionLimitError` (its message contains "resolution limit
   exceeded after a cycle break", after the origin description when one is

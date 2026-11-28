@@ -153,6 +153,78 @@ def test_message_carries_the_origin_like_the_cycle_error() -> None:
 # --- allow_unresolved: an unresolved value weighs what it keeps ---
 
 
+# limit_probes' allowUnresolved rows (xx.hocon#143): V, lookups and weight as
+# the reference model counts them. An unresolved field keeps every entry of
+# its stack, and a list holding an unresolved item does not end the walk.
+_UNRESOLVED_ROWS = [
+    ("ring_str_unresolved8", 8, "${?a%}${?a%}x${missing}", 65, 30, 300_634, "loads"),
+    ("ring_str_unresolved10", 10, "${?a%}${?a%}x${missing}", 81, 34, 1_185_360, "limit"),
+    ("ring_str_unresolved12", 12, "${?a%}${?a%}x${missing}", 97, 34, 1_180_456, "limit"),
+    ("ring_str_unresolved16", 16, "${?a%}${?a%}x${missing}", 129, 35, 1_572_775, "limit"),
+    ("ring_arr_unresolved8", 8, "[${?a%}, ${?a%}, ${missing}]", 65, 35, 63_679, "loads"),
+    ("ring_arr_unresolved12", 12, "[${?a%}, ${?a%}, ${missing}]", 97, 45, 1_019_403, "limit"),
+]
+
+
+@pytest.mark.parametrize(
+    ("n", "body", "values", "lookups", "weight", "want"),
+    [r[1:] for r in _UNRESOLVED_ROWS],
+    ids=[r[0] for r in _UNRESOLVED_ROWS],
+)
+def test_unresolved_probe_rows(
+    n: int,
+    body: str,
+    values: int,
+    lookups: int,
+    weight: int,
+    want: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _record_limits(monkeypatch)
+    cfg = hocon.parse(_ring(n, body), env={}, resolve_substitutions=False)
+    try:
+        cfg.resolve(allow_unresolved=True, use_system_environment=False)
+        got = "loads"
+    except ResolutionLimitError:
+        got = "limit"
+    lim = seen[-1]
+    assert (limits.document_values(lim._documents[0]), lim._lookups, lim._weight, got) == (
+        values,
+        lookups,
+        weight,
+        want,
+    )
+
+
+def _record_limits(monkeypatch: pytest.MonkeyPatch) -> list[limits.Limits]:
+    seen: list[limits.Limits] = []
+    init = limits.Limits.__init__
+
+    def record(self: limits.Limits, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        seen.append(self)
+
+    monkeypatch.setattr(limits.Limits, "__init__", record)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "a = ${l} ${o}\na = ${U}\nl = [1]\no = {y = 1}\n",
+        "a = {x = ${l} ${o}}\na = ${U}\nl = [1]\no = {y = 1}\n",
+        "a = {x = ${l} ${o}}\na = ${U} {z = 1}\nl = [1]\no = {y = 1}\n",
+    ],
+)
+def test_entries_under_an_unresolved_one_are_still_resolved(doc: str) -> None:
+    # allow_unresolved: the walk goes on below an unresolved entry, as
+    # Lightbend 1.4.10 resolves the rest of a delayed merge, so a type error
+    # there raises (Lightbend: WrongType). py dropped those entries unread.
+    cfg = hocon.parse(doc, env={}, resolve_substitutions=False)
+    with pytest.raises(ResolveError, match="cannot concatenate"):
+        cfg.resolve(allow_unresolved=True, use_system_environment=False)
+
+
 def test_unresolved_ring_stops_on_weight() -> None:
     # limit_probes ring_str_unresolved20: a doubling ring that also carries an
     # undefined required reference. Under allow_unresolved each lap keeps
@@ -182,14 +254,7 @@ def test_unresolved_weight_as_the_reference_model_counts(
     # An unresolved concatenation is kept, not joined: it is not charged at a
     # join, and a lookup that returns it charges 1 plus the written-out
     # weight of each piece it kept. The totals are the reference model's.
-    seen: list[limits.Limits] = []
-    init = limits.Limits.__init__
-
-    def record(self: limits.Limits, *args: Any, **kwargs: Any) -> None:
-        init(self, *args, **kwargs)
-        seen.append(self)
-
-    monkeypatch.setattr(limits.Limits, "__init__", record)
+    seen = _record_limits(monkeypatch)
     cfg = hocon.parse(doc, env={}, resolve_substitutions=False)
     cfg.resolve(allow_unresolved=True, use_system_environment=False)
     assert seen[-1]._weight == weight

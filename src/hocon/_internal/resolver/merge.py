@@ -67,7 +67,7 @@ def fallback(
     if len(top) > 1:  # F3
         return top + existing
     t = top[0]
-    if len(existing) > 1 or isinstance(existing[0], (Subst, Concat)):  # F4
+    if len(existing) > 1 or isinstance(existing[0], (Subst, Concat, Unresolved)):  # F4
         return [t, *existing]
     e = existing[0]
     if isinstance(t, Obj) and isinstance(e, Obj):  # F5
