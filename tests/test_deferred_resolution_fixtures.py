@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -478,7 +479,9 @@ def _number_misses(
     cfg: Config, path: str, probe: str, check: Callable[[Any], bool], want: str
 ) -> list[tuple[str, str]]:
     """The typed number reads of ``path`` that do not give ``want``, as
-    (label, detail). A read that raises anything but a ConfigError propagates."""
+    ("<read> <path> -> <what it gave>", detail); what a read gave is its error
+    class or the value's repr. A read that raises anything but a ConfigError
+    propagates."""
     misses: list[tuple[str, str]] = []
     for label, read in _NUMBER_READS[probe]:
         try:
@@ -486,13 +489,16 @@ def _number_misses(
         except ConfigError as err:
             got = err
         if not check(got):
-            misses.append((f"{label} {path}", f"{label} {path!r} gave {got!r}, want {want}"))
+            gave = type(got).__name__ if isinstance(got, ConfigError) else repr(got)
+            misses.append(
+                (f"{label} {path} -> {gave}", f"{label} {path!r} gave {got!r}, want {want}")
+            )
     return misses
 
 
 def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> list[tuple[str, str]]:
     """Check one getter assertion. A typed number read that misses is
-    returned as (label, detail), for _validate_success to match against
+    returned as (miss, detail), for _validate_success to match against
     _GETTER_GAPS; every other miss fails here."""
     unknown = set(g) - _GETTER_KEYS
     assert not unknown, f"{stem}: unsupported getter assertion keys {sorted(unknown)}"
@@ -645,11 +651,12 @@ class _PendingMismatch(AssertionError):
 
 
 # Getter gaps: scenarios where py's typed number reads do not give Lightbend's
-# result yet. An entry names exactly the reads that miss ("<read> <path>"):
-# _validate_success raises _GetterGap, the only failure the strict xfail
-# accepts, when those reads and no others miss. Fewer misses (the gap closed,
-# fully or in part) or more fail the run, and so does a tree mismatch or any
-# other failure. An entry whose scenario is not on disk yet (dr62-dr72 come
+# result yet. An entry names exactly the reads that miss and what each gives
+# ("<read> <path> -> <error class or value>"): _validate_success raises
+# _GetterGap, the only failure the strict xfail accepts, when those reads miss
+# that way and no others miss. Fewer misses (the gap closed, fully or in part),
+# more, or a listed read that misses another way fail the run, and so does a
+# tree mismatch or any other failure. An entry whose scenario is not on disk yet (dr62-dr72 come
 # with xx.hocon#172) has no effect: it is neither a pass nor a fail, and it
 # becomes a strict xfail once the fixture is published.
 _XX171_TRIM = (
@@ -660,20 +667,17 @@ _XX171_FRACTION = (
     "pending xx.hocon#171: the integer result of a fractional string "
     "(decode to int refuses 1.5; get_int truncates, as Lightbend)"
 )
+_REFUSED = " -> ConfigError"
+# "1.0 ": decode to int trims (py.hocon#86); the getters and decode to float do not.
+_PADDED_FLOAT = frozenset(r + _REFUSED for r in ("get_int a", "get_float a", "decode float a"))
+# " 1": integer text, which no read trims.
+_PADDED_INT = _PADDED_FLOAT | {"decode int a" + _REFUSED}
 _GETTER_GAPS: dict[str, tuple[frozenset[str], str]] = {
-    "dr63-number-string-trailing-space": (
-        frozenset({"get_int a", "get_float a", "decode float a"}), _XX171_TRIM
-    ),
-    "dr64-number-string-trailing-tab": (
-        frozenset({"get_int a", "get_float a", "decode float a"}), _XX171_TRIM
-    ),
-    "dr65-number-string-leading-space": (
-        frozenset({"get_int a", "decode int a", "get_float a", "decode float a"}), _XX171_TRIM
-    ),
-    "dr66-number-string-trailing-space-int": (
-        frozenset({"get_int a", "decode int a", "get_float a", "decode float a"}), _XX171_TRIM
-    ),
-    "dr72-number-string-fraction": (frozenset({"decode int a"}), _XX171_FRACTION),
+    "dr63-number-string-trailing-space": (_PADDED_FLOAT, _XX171_TRIM),
+    "dr64-number-string-trailing-tab": (_PADDED_FLOAT, _XX171_TRIM),
+    "dr65-number-string-leading-space": (_PADDED_INT, _XX171_TRIM),
+    "dr66-number-string-trailing-space-int": (_PADDED_INT, _XX171_TRIM),
+    "dr72-number-string-fraction": (frozenset({"decode int a" + _REFUSED}), _XX171_FRACTION),
 }
 
 
@@ -809,6 +813,13 @@ def test_unknown_key_fails_the_run(
 _GAP = "dr63-number-string-trailing-space"
 
 
+@pytest.fixture
+def _own_expected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The gap self-checks compare the tree with their own in-YAML json, not
+    # with the published Lightbend file for the same stem.
+    monkeypatch.setattr(sys.modules[__name__], "_DR_EXPECTED", tmp_path / "expected")
+
+
 def test_getter_gap_without_its_fixture_is_not_collected(tmp_path: Path) -> None:
     # Before xx.hocon#172 is published the listed fixture is absent: it gives no
     # test, so neither a pass nor a strict-xfail XPASS.
@@ -820,6 +831,7 @@ def test_getter_gap_without_its_fixture_is_not_collected(tmp_path: Path) -> None
     assert _params(tmp_path / "absent") == []
 
 
+@pytest.mark.usefixtures("_own_expected")
 def test_getter_gap_with_its_fixture_is_a_typed_gap(tmp_path: Path) -> None:
     # Once the fixture is on disk the entry is a strict xfail that accepts
     # only _GetterGap, which the listed misses raise.
@@ -834,15 +846,36 @@ def test_getter_gap_with_its_fixture_is_a_typed_gap(tmp_path: Path) -> None:
         test_scenario(_GAP, param.values[1])
 
 
+@pytest.mark.usefixtures("_own_expected")
 @pytest.mark.parametrize(
-    ("value", "match"),
-    [('"1.0"', "but missed \\[\\]"), ('"1.0x"', "but missed \\[")],
-    ids=["gap-closed", "more-misses"],
+    ("value", "extra", "match"),
+    [
+        ('"1.0"', "", "but missed \\[\\]"),
+        ('"1.0x"', "", "but missed \\["),
+        ('"1.0 "', '  json: |\n    {"a": "x"}\n', "JSON tree mismatch"),
+        ('"1.0 " ]', "", "unexpected error at step"),
+    ],
+    ids=["gap-closed", "more-misses", "tree-mismatch", "step-error"],
 )
-def test_getter_gap_other_misses_fail_the_run(tmp_path: Path, value: str, match: str) -> None:
-    # Fewer misses than listed (the gap closed) or more is not the gap.
-    scenario = _load_scenario(_write(tmp_path, _GAP, value))
+def test_getter_gap_other_failures_fail_the_run(
+    tmp_path: Path, value: str, extra: str, match: str
+) -> None:
+    # Fewer misses than listed (the gap closed), more, a tree mismatch or a
+    # step error is not the gap.
+    scenario = _load_scenario(_write(tmp_path, _GAP, value, extra=extra))
     with pytest.raises(AssertionError, match=match) as e:
+        test_scenario(_GAP, scenario)
+    assert not isinstance(e.value, _GetterGap)
+
+
+@pytest.mark.usefixtures("_own_expected")
+def test_getter_gap_read_missing_another_way_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A listed read that gives a wrong value instead of its listed error.
+    monkeypatch.setattr(Config, "get_int", lambda self, path: 2)
+    scenario = _load_scenario(_write(tmp_path, _GAP, '"1.0 "'))
+    with pytest.raises(AssertionError, match="get_int a -> 2") as e:
         test_scenario(_GAP, scenario)
     assert not isinstance(e.value, _GetterGap)
 
