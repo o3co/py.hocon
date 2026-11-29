@@ -556,10 +556,20 @@ class Config(Mapping[str, Any]):
         contains unresolved substitutions, and :class:`ConfigError` on a
         missing path, a missing required field, or a type mismatch. A Pydantic
         model reports its own validation failures as
-        ``pydantic.ValidationError``.
+        ``pydantic.ValidationError``. On an unresolved Config, a scalar that
+        the getters read (through a kept stack's top object where the key
+        ignores fallbacks) is decoded as they read it.
         """
         from .decode import decode_node
 
+        if path is not None and not self._resolved and self._pending is not None:
+            # The getters' contract (probe_scalar): a path below a kept stack
+            # reaches a scalar through its top object, as Lightbend's getter
+            # does (py.hocon#89). Anything else keeps the checks below.
+            kind, scalar = probe_scalar(self._pending, _split_config_path(path))
+            if kind == "value":
+                assert scalar is not None
+                return decode_node(scalar, cls, path)
         if path is None:
             node: HoconValue = self._root
         else:

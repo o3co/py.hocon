@@ -234,6 +234,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`decode` below a kept stack reads what the getters read**
+  ([py.hocon#89](https://github.com/o3co/py.hocon/issues/89)): on a Config
+  resolved with `allow_unresolved`, `decode(int, "b.x")` raised
+  `NotResolvedError` for a scalar that `get_int("b.x")` reads through a kept
+  stack's top object (Lightbend's getter reads it too). It now decodes that
+  scalar. A path the getters report as not resolved is still
+  `NotResolvedError`.
+
 - **A look-back that rebuilds an object resolves instead of recursing without
   bound** (resolution-model §6.1 / §11 J8 [o3co], round 3,
   [xx.hocon#150](https://github.com/o3co/xx.hocon/pull/150)). A reference
