@@ -121,8 +121,6 @@ class View:
 
     def substitute_of(self, slot: Slot) -> Below | None:
         """The slot's substitute as a reference, without folding it."""
-        if not self._m:
-            return None
         entry = self._m.get(_mapping_key(slot))
         return entry[0] if entry is not None else None
 
