@@ -122,6 +122,38 @@ def test_a_wide_nested_overlay_is_not_asked_for_keys_it_lacks(
     assert large < 3 * small, (small, large)
 
 
+def test_a_fold_that_stops_below_the_top_layer_stops_asking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each k_i's fold stops at its second slot: p's object, then the
+    # literal's flagged object (F6), which ignores fallbacks. The N copies of
+    # o below it are never asked for k_i. Collecting slots until a key's
+    # first slot ignored fallbacks asked every copy (py.hocon#88 review): N x N.
+    calls = [0]
+    orig = Substituted.get_field
+
+    def counted(self: Substituted, k: str) -> Slot | None:
+        calls[0] += 1
+        return orig(self, k)
+
+    monkeypatch.setattr(Substituted, "get_field", counted)
+
+    def count(n: int) -> int:
+        calls[0] = 0
+        o = "o = {" + ", ".join(f"k{i} = {{a = 1}}" for i in range(n)) + "}\n"
+        p = "p = {" + ", ".join(f"k{i} = {{c = 1}}" for i in range(n)) + "}\n"
+        lit = "{" + ", ".join(f"k{i} = 5, k{i} = {{b = 1}}" for i in range(n)) + "}"
+        text = o + p + "x = " + " ".join(["${o}"] * n) + f" {lit} ${{p}}\n"
+        cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+        x = cfg.resolve(use_system_environment=False).get_config("x")
+        assert sorted(x.get_config("k0").keys()) == ["b", "c"]
+        return calls[0]
+
+    small, large = count(150), count(300)
+    assert small > 0
+    assert large < 3 * small, (small, large)
+
+
 def test_a_shared_key_nests_as_deep_as_before() -> None:
     # Each object shares the key k, whose objects fold into a chain of nested
     # overlays, one per object. A lookup through the chain costs one frame
