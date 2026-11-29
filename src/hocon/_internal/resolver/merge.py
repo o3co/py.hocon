@@ -201,17 +201,30 @@ class Overlay(Obj):
             return self._cache[k]
         first: Slot | None = None
         st: Stack = []
+        held: set[int] = set()  # the ids of st's entries (exactly)
         owned = False
         for layer in self.layers:
             f = layer.get_field(k)
             if f is None:
                 continue
+            fs = f.stack
             if first is None:
-                first, st = f, f.stack
+                first, st = f, fs
+                held = {id(x) for x in st}
+            elif _folded_already(fs, held):
+                # §10.2 item 9: a layer whose stack holds only entries already
+                # in the fold (two §5.5 wrappers of one object, say) adds
+                # nothing; an entry kept unresolved (§8.2) is never skipped.
+                continue
             else:
                 if not owned:
                     st, owned = list(st), True
-                st = fold_into(st, f.stack)
+                before, n = st, len(st)
+                st = fold_into(st, fs)
+                if st is not before:  # a new merge (F5 / F6 / F7): one or two entries
+                    held = {id(x) for x in st}
+                elif len(st) != n:  # F3 / F4 extended it in place
+                    held.update(map(id, fs))
             if stack_ignores_fallbacks(st):
                 break
         r = None if first is None else first if not owned else Slot(k, st, first.path, True)
@@ -336,6 +349,15 @@ class Overlay(Obj):
                     out.append(k)
             self._carl = out
         return iter(self._carl)
+
+
+def _folded_already(st: Stack, held: set[int]) -> bool:
+    """Every entry of ``st`` is in the fold (by identity, ``held``) and none
+    is kept unresolved (§10.2 item 9)."""
+    if len(st) == 1:  # the common case, without generators
+        x = st[0]
+        return id(x) in held and not isinstance(x, Unresolved)
+    return all(id(x) in held and not isinstance(x, Unresolved) for x in st)
 
 
 def merge_included(obj: Obj, included: Obj, path: Path) -> None:

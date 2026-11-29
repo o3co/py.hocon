@@ -294,9 +294,11 @@ _REGION = "r = ${?t}\nt = [${?r}, %s]\n"
 @pytest.mark.parametrize(
     ("doc", "lookups", "weight"),
     [
-        (_REGION % "${a6}" + _alias_chain(6), 14, 778),
+        # Round 3 (§10.2 item 9): the object entry both copies share is
+        # folded once; the kept ${U} entries are all kept (778 before).
+        (_REGION % "${a6}" + _alias_chain(6), 14, 298),
         (_REGION % "${a6}" + _alias_chain(6, wrap=True), 14, 1018),
-        (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 778),
+        (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 298),
         (_REGION % "${a4} ${a4}" + _alias_chain(4, 'a0 = "s"\na0 = ${U}\n'), 7, 28),
         (_REGION % "${a3}" + _alias_chain(3, "a0 = [1]\na0 = [${U}]\n"), 5, 27),
         # A kept stack walked again entry by entry: objects at its edge merge

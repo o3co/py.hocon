@@ -76,7 +76,9 @@ _J8_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("text", "want"), [c[1:] for c in _J8_CASES], ids=[c[0] for c in _J8_CASES])
+@pytest.mark.parametrize(
+    ("text", "want"), [c[1:] for c in _J8_CASES], ids=[c[0] for c in _J8_CASES]
+)
 def test_created_reference_marker_terminates(text: str, want: Any) -> None:
     assert _value(text) == want
 

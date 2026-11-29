@@ -143,6 +143,7 @@ class SubstitutionResolver:
         if slot.synth and len(st) > 1:
             st = self.interned.setdefault(tuple(id(x) for x in st), st)
         merged: Stack | None = None
+        held: set[int] = set()  # the ids of merged's entries (exactly)
         owned = False  # merged is a list of this walk's own
         own: Overlay | None = None  # the walk's own merge overlay (§10.2)
         r: Result
@@ -169,8 +170,19 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # W5: a missing entry contributes nothing
                 continue
             rs = _entries(r)
+            if merged is not None:
+                # §10.2 item 9: an entry already in `merged` (the same
+                # instance, e.g. two substitutions of one memoized value)
+                # adds nothing: folding a value under itself changes nothing.
+                # Without this, aliases written twice kept both copies at
+                # every level (2^n entries). An entry kept unresolved (§8.2)
+                # is never skipped: the kept form keeps every entry.
+                rs = [x for x in rs if isinstance(x, Unresolved) or id(x) not in held]
+                if not rs:
+                    continue
             if merged is None:
                 merged, owned = rs, False
+                held = {id(x) for x in merged}
             elif (
                 len(merged) == 1
                 and len(rs) == 1
@@ -182,6 +194,7 @@ class SubstitutionResolver:
                 if merged[0] is not own:
                     own = Overlay([merged[0]])
                     merged, owned = [own], True
+                    held = {id(own)}
                 own.append(rs[0])
             elif (
                 len(merged) > 1
@@ -195,8 +208,10 @@ class SubstitutionResolver:
                 if not owned:
                     merged, owned = list(merged), True
                 merged.extend(rs)
+                held.update(id(x) for x in rs)
             else:
                 merged, owned = fallback(merged, rs, synth=True), False
+                held = {id(x) for x in merged}
         if merged is None:
             return MISSING
         result: Val
