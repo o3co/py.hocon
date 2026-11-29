@@ -29,7 +29,7 @@ them defines ``__eq__``.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from typing import Final
 
 from ...value import ScalarValueType
@@ -43,6 +43,7 @@ __all__ = [
     "Partial",
     "Patch",
     "Path",
+    "Rest",
     "Result",
     "Scalar",
     "Slot",
@@ -60,6 +61,71 @@ __all__ = [
 ]
 
 Path = tuple[str, ...]
+
+
+class Rest:
+    """A restriction (§3.4): the suffix ``path[start:]`` of a lookup's path,
+    sharing the path instead of copying it (§10.2 item 10). Every level of
+    ``${a.k.k.…}`` restricts to a suffix of the one path; copied, the suffixes
+    of an n-level path cost O(n^2) to build and to hash as memo keys.
+
+    It hashes and compares by content, so two lookups of the same suffix
+    written in different places share memo entries as a tuple would. The
+    suffix hashes of a path are computed once, right to left, and shared by
+    every cursor into it (:meth:`of`, :meth:`tail`)."""
+
+    __slots__ = ("_hashes", "_path", "_start")
+
+    def __init__(self, path: Path, start: int, hashes: list[int]) -> None:
+        self._path = path
+        self._start = start
+        self._hashes = hashes
+
+    @staticmethod
+    def of(path: Path, start: int) -> Rest:
+        """``path[start:]``; ``start`` is below ``len(path)``."""
+        hashes = [0] * (len(path) + 1)
+        h = hash(())
+        for i in range(len(path) - 1, -1, -1):
+            h = hash((path[i], h))
+            hashes[i] = h
+        hashes[len(path)] = hash(())
+        return Rest(path, start, hashes)
+
+    @property
+    def head(self) -> str:
+        """The first key."""
+        return self._path[self._start]
+
+    def tail(self) -> Rest:
+        """The suffix after the first key (empty when this has one key)."""
+        return Rest(self._path, self._start + 1, self._hashes)
+
+    def __len__(self) -> int:
+        return len(self._path) - self._start
+
+    def __iter__(self) -> Iterator[str]:
+        p = self._path
+        for i in range(self._start, len(p)):
+            yield p[i]
+
+    def __hash__(self) -> int:
+        return self._hashes[self._start]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Rest):
+            return NotImplemented
+        if self._path is other._path:
+            return self._start == other._start
+        n = len(self)
+        if n != len(other) or hash(self) != hash(other):
+            return False
+        a, b = self._path, other._path
+        i, j = self._start, other._start
+        return all(a[i + d] == b[j + d] for d in range(n))
+
+    def __repr__(self) -> str:
+        return f"Rest({self._path[self._start :]!r})"
 
 
 class Scalar:
@@ -474,7 +540,7 @@ def carries_stack(st: Stack) -> bool:
     return stack_ignores_fallbacks(st) or any(isinstance(e, Obj) and e.carries() for e in st)
 
 
-def has_path(v: Val, path: Path) -> bool:
+def has_path(v: Val, path: Iterable[str]) -> bool:
     """§5.3 presence: whether a resolved value has the whole ``path``."""
     for k in path:
         s = v.get_field(k) if isinstance(v, Obj) else None

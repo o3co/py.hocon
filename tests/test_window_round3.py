@@ -31,7 +31,7 @@ from hocon._internal.resolver.convert import to_hocon
 from hocon._internal.resolver.substituted import Substituted
 from hocon._internal.resolver.substitution_resolver import SubstitutionResolver
 from hocon._internal.resolver.types import ResolveOptions
-from hocon._internal.resolver.values import Obj, Patch, Scalar, Slot, Subst
+from hocon._internal.resolver.values import Obj, Patch, Rest, Scalar, Slot, Subst
 
 
 def _value(text: str) -> Any:
@@ -364,3 +364,15 @@ def test_deep_path_is_looked_up_once_per_level(monkeypatch: pytest.MonkeyPatch) 
 
     small, large = walks(60), walks(120)
     assert large <= 2 * small + 10  # linear in the depth, not quadratic
+
+
+def test_a_restriction_shares_its_path_and_compares_by_content() -> None:
+    # §10.2 item 10: each level's restriction is a cursor into the one path.
+    a = Rest.of(("a", "k", "x"), 1)
+    b = Rest.of(("z", "k", "x"), 1)  # another path, the same suffix
+    assert a == b and hash(a) == hash(b) and list(a) == ["k", "x"]
+    assert a.head == "k" and len(a) == 2
+    t = a.tail()
+    assert t._path is a._path  # shared, not copied
+    assert t == b.tail() and list(t) == ["x"] and len(t.tail()) == 0
+    assert a != t and a != Rest.of(("k", "y"), 0)

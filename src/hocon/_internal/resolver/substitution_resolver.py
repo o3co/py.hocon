@@ -32,6 +32,7 @@ from .values import (
     Partial,
     Patch,
     Path,
+    Rest,
     Result,
     Scalar,
     Slot,
@@ -114,7 +115,7 @@ class SubstitutionResolver:
     # part of _resolve_subst. That keeps the depth a document can reach close
     # to what the parser itself allows.
 
-    def _value_of(self, slot: Slot, view: View, restrict: Path | None) -> Result:
+    def _value_of(self, slot: Slot, view: View, restrict: Rest | None) -> Result:
         """§3.2 ``valueOf(slot, view, restrict)``, with the stack memo of §5.3.
         The caller has checked that the slot is not EMPTY in the view."""
         st = self._stack_of(slot, view)
@@ -233,7 +234,7 @@ class SubstitutionResolver:
 
     # ---------------------------------------------------------- §3.4 / §3.6 values
 
-    def _resolve(self, v: Val, view: View, restrict: Path | None) -> Result:
+    def _resolve(self, v: Val, view: View, restrict: Rest | None) -> Result:
         if isinstance(v, Scalar):
             return v
         if isinstance(v, Lst):
@@ -257,7 +258,7 @@ class SubstitutionResolver:
             return v
         raise ResolveError(f"internal: cannot resolve {type(v).__name__}", "", 0, 0)
 
-    def _resolve_obj(self, o: Obj, view: View, restrict: Path | None) -> Obj:
+    def _resolve_obj(self, o: Obj, view: View, restrict: Rest | None) -> Obj:
         if restrict is None:
             # §3.6: every key in order; an EMPTY slot is absent (§4.3), a
             # missing value is omitted.
@@ -271,7 +272,7 @@ class SubstitutionResolver:
             return Obj(out, o.flag)
         # §3.4: only key k changes, as a patch of the original (§10.2). An
         # EMPTY slot stays, so that find reaches it.
-        k, rest = restrict[0], restrict[1:]
+        k, rest = restrict.head, restrict.tail()
         child = o.get_field(k)
         if child is None:
             return o
@@ -289,7 +290,20 @@ class SubstitutionResolver:
         r = self._value_of(child, view, rest)
         if isinstance(r, Missing):
             return Patch(o, k, None)
-        return Patch(o, k, Slot(k, _entries(r), child.path, True))
+        slot = Slot(k, _entries(r), child.path, True)
+        # §10.2 item 10: this slot already holds the value restricted to
+        # `rest`, and find (§3.3) descends into it and asks exactly that next.
+        # Record it where _value_of looks (the second descent's own memo
+        # during J7's), or each step of a deep path re-walks every level
+        # below it (O(n^2) or worse for one reader of an n-level path).
+        st = self._stack_of(slot, view)
+        if not isinstance(st, Empty):
+            key = (slot, id(st), view.below(slot.path), rest)
+            if self.raw:
+                self.memo.put_raw_stack(key, st, r)
+            else:
+                self.memo.put_stack(key, st, r)
+        return Patch(o, k, slot)
 
     def _resolve_concat(self, c: Concat, view: View) -> Result:
         """§1.3 with the concatenation memo of §5.2. Pieces resolve
@@ -349,7 +363,7 @@ class SubstitutionResolver:
         return result
 
     @staticmethod
-    def _child(v: Val, key: str, path: Path) -> Slot | None:
+    def _child(v: Val, key: str, parent: Path) -> Slot | None:
         """§3.4 ``child(v, key)``: descend one key of an object, or of the
         object layers on top of a partial stack (§11 J1).
 
@@ -367,7 +381,7 @@ class SubstitutionResolver:
             for i, layer in enumerate(v.stack):
                 if not isinstance(layer, Obj):
                     if isinstance(layer, Unresolved) and i > 0:
-                        raise _KeptValueHides(path)
+                        raise _KeptValueHides((*parent, key))
                     # J1: a resolved non-object ends the objects (so does a
                     # literal list holding an unresolved item, which a
                     # restricted walk leaves a list); a non-object on top is
@@ -381,7 +395,7 @@ class SubstitutionResolver:
                     break
             if st is None:
                 return None
-            return Slot(key, st, path, True)
+            return Slot(key, st, (*parent, key), True)
         return None
 
     # ---------------------------------------------------------- §3.3 lookup
@@ -393,6 +407,7 @@ class SubstitutionResolver:
         if first is None:
             return None, False
         slot = first
+        rests = Rest.of(path, 0)  # each level's restriction, sharing the path
         for j in range(len(path)):
             st = self._stack_of(slot, view)
             if isinstance(st, Empty):
@@ -404,7 +419,8 @@ class SubstitutionResolver:
             if j == len(path) - 1:
                 return slot, False
             # Only the ancestors are resolved, each restricted to the rest.
-            v = self._value_of(slot, view, path[j + 1 :])
+            rests = rests.tail()
+            v = self._value_of(slot, view, rests)
             if not self.raw and _kept_unresolved(v):
                 # §5.3 / J7: a kept stack is judged on the stacks as the
                 # restriction leaves them, so descend again from the root with
@@ -418,7 +434,7 @@ class SubstitutionResolver:
             if isinstance(v, Missing):
                 return None, False
             try:
-                nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
+                nxt = self._child(v, path[j + 1], slot.path)
             except _KeptValueHides as e:
                 raise self._not_resolved(s, path, path[: j + 2], e.path) from None
             if nxt is None:
@@ -428,7 +444,7 @@ class SubstitutionResolver:
 
     # ---------------------------------------------------------- §6 substitutions
 
-    def _resolve_subst(self, s: Subst, view: View, restrict: Path | None) -> Result:
+    def _resolve_subst(self, s: Subst, view: View, restrict: Rest | None) -> Result:
         """§6.1 (with the substitution memo of §5.1) around the lookup of §7.2."""
         hit = self.memo.subst(s)
         if hit is not None:
