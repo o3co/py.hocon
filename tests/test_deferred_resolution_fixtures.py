@@ -547,6 +547,21 @@ def _validate_error(
 # (xx.hocon#139, resolution-model §8.3).
 _KNOWN_GAPS: dict[str, str] = {}
 
+# Scenarios of a spec change merged on xx.hocon main before py's alignment:
+# py gives another outcome (a step error, a missing error, another category or
+# getter). Each is a strict xfail limited to the harness's own assertion
+# failures (AssertionError): an XPASS fails the run, and so does a crash.
+_XX167 = "xx.hocon#167: pending py alignment"
+_PENDING_ALIGNMENT: dict[str, str] = {
+    "dr54-kept-stack-carries-reference-kept": _XX167,
+    "dr55-kept-object-stack-next-to-list-not-resolved": _XX167,
+    "dr56-shadow-skip-over-kept-stack": _XX167,
+    "dr57-alias-reaching-empty-kept-unresolved": _XX167,
+    "dr58-kept-object-stack-after-list-whitespace": _XX167,
+    "dr60-object-after-kept-object-stack-stays-pending": _XX167,
+    "dr61-object-after-kept-object-stack-then-string-kept": _XX167,
+}
+
 
 def _params() -> list[Any]:
     if not _DR_YAML.is_dir():
@@ -558,6 +573,12 @@ def _params() -> list[Any]:
         if stem in _KNOWN_GAPS:
             marks.append(
                 pytest.mark.xfail(strict=True, raises=_TreeMismatch, reason=_KNOWN_GAPS[stem])
+            )
+        if stem in _PENDING_ALIGNMENT:
+            marks.append(
+                pytest.mark.xfail(
+                    strict=True, raises=AssertionError, reason=_PENDING_ALIGNMENT[stem]
+                )
             )
         params.append(pytest.param(stem, _load_scenario(path), id=stem, marks=marks))
     return params

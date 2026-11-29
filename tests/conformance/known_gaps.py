@@ -20,7 +20,13 @@ py.hocon gives meanwhile is pinned in tests/test_resolution_model.py.
 
 from __future__ import annotations
 
-SUCCESS_KNOWN_GAPS: dict[str, str] = {}
+_XX167 = "xx.hocon#167: pending py alignment"
+
+SUCCESS_KNOWN_GAPS: dict[str, str] = {
+    # xx.hocon#167 (C2 consolidation), merged on xx main before py's alignment
+    "resolution-model/rv166-restricted-leaf-look-back-view-reader-first": _XX167,
+    "resolution-model/rv168-restricted-result-empty-key-absent": _XX167,
+}
 
 PENDING_STEP_B: dict[str, str] = {
     "resolution-model/rv121-e23-x5-pending-step-b": (
