@@ -23,6 +23,8 @@ import textwrap
 
 import pytest
 
+import hocon
+
 _SETUP = textwrap.dedent(
     """
     import sys, threading
@@ -204,3 +206,29 @@ def test_a_value_past_the_stack_is_a_typed_error(call: str, error: str, prefix: 
     # The depth guard's own error, from the entry point named, not some other
     # error of that class reached on the way.
     assert message.startswith(prefix) and "nested too deeply" in message, message[:300]
+
+
+def _deep_config(n: int = 5000) -> hocon.Config:
+    v: hocon.HoconValue = hocon.HoconScalar("1", "number")
+    for _ in range(n):
+        v = hocon.HoconObject({"k": v})
+    return hocon.Config(hocon.HoconObject({"k": v}))
+
+
+def test_in_process_config_methods_raise_their_typed_error() -> None:
+    # The same guards in this process, under the default limit, so a
+    # regression shows with its traceback (and the coverage run sees them).
+    deep = _deep_config()
+    with pytest.raises(hocon.ConfigError, match="^to_object: input is nested too deeply"):
+        deep.to_object()
+    receiver = hocon.parse("z = ${?u}", env={}, resolve_substitutions=False)
+    with pytest.raises(hocon.ResolveError, match="^resolve_with: input is nested too deeply"):
+        receiver.resolve_with(deep)
+
+
+def test_in_process_yaml_parse_raises_adapter_error() -> None:
+    from hocon.adapters import AdapterError, yaml
+
+    pytest.importorskip("ruamel.yaml")
+    with pytest.raises(AdapterError, match="^yaml: input is nested too deeply"):
+        yaml.parse("a: " + "[" * 5000 + "1" + "]" * 5000)
