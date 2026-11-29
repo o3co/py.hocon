@@ -79,7 +79,10 @@ class Substituted(Obj):
         return f
 
     def field_keys(self) -> list[str]:
-        return list(self.fields)
+        return self.base.field_keys()  # exactly the base's keys (§10.2 item 6)
+
+    def nkeys(self) -> int:
+        return self.base.nkeys()
 
     @property
     def fields(self) -> dict[str, Slot]:
@@ -102,3 +105,6 @@ class Substituted(Obj):
 
     def carries(self) -> bool:
         return False
+
+    def carrying(self) -> Iterator[str]:
+        return iter(())

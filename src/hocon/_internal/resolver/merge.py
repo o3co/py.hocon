@@ -21,14 +21,16 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import cast
 
 from ...errors import ResolveError
+from .substituted import Substituted
 from .values import (
     Concat,
     Lst,
     Obj,
+    Patch,
     Path,
     Scalar,
     Slot,
@@ -157,7 +159,7 @@ class Overlay(Obj):
     The flag is the bottom layer's (F5), unless set (F6).
     """
 
-    __slots__ = ("_cache", "_set_flag", "layers")
+    __slots__ = ("_cache", "_keys", "_kref", "_set_flag", "layers")
 
     def __init__(self, layers: list[Obj], flag: bool | None = None) -> None:
         super().__init__(None)
@@ -165,6 +167,16 @@ class Overlay(Obj):
         self.layers = layers
         self._set_flag = flag
         self._cache: dict[str, Slot | None] = {}
+        # §10.2 item 6: the key list, once listed; or, for an overlay that an
+        # outer one walked first, its keys as a prefix of the outer list.
+        self._keys: list[str] | None = None
+        self._kref: tuple[list[str], int] | None = None
+
+    def _changed(self) -> None:
+        self._cache = {}
+        self._fields = None
+        self._res = self._car = None
+        self._keys = self._carl = self._kref = None
 
     @property
     def flag(self) -> bool:
@@ -174,17 +186,13 @@ class Overlay(Obj):
         """Add a bottom layer. Only while the walk that made this overlay
         still owns it (§3.2 W5: one overlay per walk)."""
         self.layers.append(layer)
-        self._cache = {}
-        self._fields = None
-        self._res = self._car = None
+        self._changed()
 
     def push_top(self, layer: Obj) -> None:
         """Add a top layer. Only while the concatenation that made this
         overlay still owns it (``consolidate``)."""
         self.layers.insert(0, layer)
-        self._cache = {}
-        self._fields = None
-        self._res = self._car = None
+        self._changed()
 
     def get_field(self, k: str) -> Slot | None:
         if self._fields is not None:
@@ -211,32 +219,55 @@ class Overlay(Obj):
         return r
 
     def field_keys(self) -> list[str]:
-        """Bottom layer first, so existing keys keep their position (F5)."""
-        if self._fields is not None:
-            return list(self._fields)
+        """Bottom layer first, so existing keys keep their position (F5).
+
+        §10.2 item 6: one walk through the layers, kept. A §5.5 wrapper is
+        walked through to its base (it has exactly its base's keys), so no
+        wrapper builds a field map; a layer met twice is walked once; a nested
+        overlay whose keys are known is not walked again. A nested overlay
+        walked first (nothing listed before it) leaves its keys as a prefix
+        of this list, so it records that prefix instead of a copy: no walk
+        repeats, and no list is copied per level."""
+        if self._keys is not None:
+            return self._keys
+        if self._kref is not None:
+            outer, n = self._kref
+            self._keys = outer[:n]
+            return self._keys
         out: list[str] = []
         seen: set[str] = set()
         done: set[int] = set()
 
+        def add(keys: Iterable[str]) -> None:
+            for k in keys:
+                if k not in seen:
+                    seen.add(k)
+                    out.append(k)
+
         def walk(o: Obj) -> None:
+            while isinstance(o, Substituted):
+                o = o.base
             if id(o) in done:
                 return
             done.add(id(o))
-            # An overlay whose fields are built already gives the same keys,
-            # in the same order, as walking its layers again (the model walks
-            # them again; only the cost differs: layers skipped as done have
-            # all their keys seen already).
-            if isinstance(o, Overlay) and o._fields is None:
-                for layer in reversed(o.layers):
-                    walk(layer)
-            else:
-                for k in o.fields:  # built once per object and kept
-                    if k not in seen:
-                        seen.add(k)
-                        out.append(k)
+            if not isinstance(o, Overlay):
+                add(o.field_keys() if isinstance(o, Patch) else o.fields)
+                return
+            if o is not self and (o._keys is not None or o._kref is not None):
+                add(o.field_keys())
+                return
+            first = not out
+            for layer in reversed(o.layers):
+                walk(layer)
+            if first and o is not self:
+                o._kref = (out, len(out))
 
         walk(self)
+        self._keys = out
         return out
+
+    def nkeys(self) -> int:
+        return len(self.field_keys())
 
     @property
     def fields(self) -> dict[str, Slot]:
@@ -277,11 +308,34 @@ class Overlay(Obj):
         return self._res
 
     def carries(self) -> bool:
-        # Exact: the fold itself can flag a child (F6), so look at the merged
-        # fields rather than at the layers.
         if self._car is None:
-            self._car = self.flag or any(carries_stack(s.stack) for s in self.fields.values())
+            self._car = self.flag or next(self.carrying(), None) is not None
         return self._car
+
+    def carrying(self) -> Iterator[str]:
+        """§10.2 item 7, without a field map. Exact: the fold itself can flag
+        a child (F6), so each candidate's merged field is looked at. A key
+        that only the widest layer holds keeps that layer's slot, so it
+        carries exactly when it carries there; the candidates are that
+        layer's carrying keys and every key of the other layers. The widest
+        layer is chosen by key count (a patch or a §5.5 wrapper counts its
+        base's keys without listing them). Once per overlay."""
+        if self._carl is None:
+            widest = max(self.layers, key=lambda layer: layer.nkeys())
+            cand: list[str] = []
+            seen: set[str] = set()
+            for layer in self.layers:
+                for k in layer.carrying() if layer is widest else layer.field_keys():
+                    if k not in seen:
+                        seen.add(k)
+                        cand.append(k)
+            out: list[str] = []
+            for k in cand:
+                s = self.get_field(k)
+                if s is not None and carries_stack(s.stack):
+                    out.append(k)
+            self._carl = out
+        return iter(self._carl)
 
 
 def merge_included(obj: Obj, included: Obj, path: Path) -> None:

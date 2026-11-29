@@ -141,7 +141,7 @@ class Obj:
     everything made while resolving is frozen from the start.
     """
 
-    __slots__ = ("_car", "_fields", "_flag", "_res", "_unres", "frozen")
+    __slots__ = ("_car", "_carl", "_fields", "_flag", "_res", "_unres", "frozen")
 
     def __init__(
         self, fields: dict[str, Slot] | None = None, flag: bool = False, frozen: bool = True
@@ -152,6 +152,7 @@ class Obj:
         self._res: bool | None = None
         self._car: bool | None = None
         self._unres: list[str] | None = None
+        self._carl: list[str] | None = None
 
     @property
     def flag(self) -> bool:
@@ -167,7 +168,13 @@ class Obj:
         return self.fields.get(k)
 
     def field_keys(self) -> list[str]:
+        """The keys in order. The caller must not change the list: a lazy
+        object hands out the one it keeps (§10.2 item 6)."""
         return list(self.fields)
+
+    def nkeys(self) -> int:
+        """The number of keys, without listing them (§10.2 item 7)."""
+        return len(self.fields)
 
     def is_resolved(self) -> bool:
         """§1.2: every field holds one resolved entry."""
@@ -186,15 +193,23 @@ class Obj:
     def carries(self) -> bool:
         """§5.5: flagged, or a child stack carries ignored fallbacks."""
         if self._car is None or not self.frozen:
-            self._car = self.flag or any(carries_stack(s.stack) for s in self.fields.values())
+            self._car = self.flag or next(self.carrying(), None) is not None
         return self._car
+
+    def carrying(self) -> Iterator[str]:
+        """The keys whose stack carries ignored fallbacks (§5.5). A plain
+        object lists them once; an object built while resolving answers
+        without a field map (§10.2 item 7)."""
+        if self._carl is None or not self.frozen:
+            self._carl = [k for k, s in self.fields.items() if carries_stack(s.stack)]
+        return iter(self._carl)
 
 
 class Patch(Obj):
     """§3.4 restricted object: ``base`` with one key replaced (``field``) or
     removed (``field`` is None), without copying the other keys (§10.2)."""
 
-    __slots__ = ("base", "field", "key")
+    __slots__ = ("_keys", "base", "field", "key")
 
     def __init__(self, base: Obj, key: str, field: Slot | None) -> None:
         super().__init__(None, base.flag)
@@ -202,6 +217,7 @@ class Patch(Obj):
         self.base = base
         self.key = key
         self.field = field
+        self._keys: list[str] | None = None
 
     @property
     def fields(self) -> dict[str, Slot]:
@@ -232,7 +248,31 @@ class Patch(Obj):
         return self._res
 
     def field_keys(self) -> list[str]:
-        return list(self.fields)
+        # §10.2 item 6: the base's keys, the removed one left out (once).
+        if self._keys is None:
+            if self.field is None:
+                self._keys = [k for k in self.base.field_keys() if k != self.key]
+            else:
+                self._keys = self.base.field_keys()
+        return self._keys
+
+    def nkeys(self) -> int:
+        # A removed key is one fewer; a replaced key is the same count.
+        removed = self.field is None and self.base.get_field(self.key) is not None
+        return self.base.nkeys() - (1 if removed else 0)
+
+    def carrying(self) -> Iterator[str]:
+        # §10.2 item 7: only the replaced key can differ from the base.
+        for k in self.base.carrying():
+            if k != self.key:
+                yield k
+        if self.field is not None and carries_stack(self.field.stack):
+            yield self.key
+
+    def carries(self) -> bool:
+        if self._car is None:
+            self._car = self.flag or next(self.carrying(), None) is not None
+        return self._car
 
 
 class Subst:
