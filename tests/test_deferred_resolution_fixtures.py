@@ -549,8 +549,10 @@ _KNOWN_GAPS: dict[str, str] = {}
 
 # Scenarios of a spec change merged on xx.hocon main before py's alignment:
 # py gives another outcome (a step error, a missing error, another category or
-# getter). Each is a strict xfail limited to the harness's own assertion
-# failures (AssertionError): an XPASS fails the run, and so does a crash.
+# getter). Each is a strict xfail limited to _PendingMismatch, the outcome
+# mismatch the validators report: an XPASS fails the run, and so does a step
+# that raised anything but a HOCON error (a crash, a harness wiring error),
+# which test_scenario re-raises as itself before validating.
 _XX167 = "xx.hocon#167: pending py alignment"
 _PENDING_ALIGNMENT: dict[str, str] = {
     "dr54-kept-stack-carries-reference-kept": _XX167,
@@ -561,6 +563,11 @@ _PENDING_ALIGNMENT: dict[str, str] = {
     "dr60-object-after-kept-object-stack-stays-pending": _XX167,
     "dr61-object-after-kept-object-stack-then-string-kept": _XX167,
 }
+
+
+class _PendingMismatch(AssertionError):
+    """A _PENDING_ALIGNMENT scenario gave another outcome: the only failure
+    its xfail accepts."""
 
 
 def _params() -> list[Any]:
@@ -577,7 +584,7 @@ def _params() -> list[Any]:
         if stem in _PENDING_ALIGNMENT:
             marks.append(
                 pytest.mark.xfail(
-                    strict=True, raises=AssertionError, reason=_PENDING_ALIGNMENT[stem]
+                    strict=True, raises=_PendingMismatch, reason=_PENDING_ALIGNMENT[stem]
                 )
             )
         params.append(pytest.param(stem, _load_scenario(path), id=stem, marks=marks))
@@ -590,6 +597,31 @@ _PARAMS = _params()
 @pytest.mark.parametrize("stem,scenario", _PARAMS)
 def test_scenario(stem: str, scenario: dict[str, Any]) -> None:
     artifacts, step_errors, final_name = _run_scenario(scenario)
+    if stem in _PENDING_ALIGNMENT:
+        # Only an outcome mismatch is the accepted gap: a step that raised
+        # anything but a HOCON error fails the run as itself.
+        for err in step_errors:
+            if err is not None and (
+                isinstance(err, _HarnessError)
+                or not isinstance(err, (ParseError, ResolveError, ConfigError))
+            ):
+                raise err
+        try:
+            _validate(stem, scenario, artifacts, step_errors, final_name)
+        except (AssertionError, pytest.fail.Exception) as e:
+            # a validator's assert, or a getter's "DID NOT RAISE"
+            raise _PendingMismatch(str(e)) from e
+        return
+    _validate(stem, scenario, artifacts, step_errors, final_name)
+
+
+def _validate(
+    stem: str,
+    scenario: dict[str, Any],
+    artifacts: dict[str, Config],
+    step_errors: list[Exception | None],
+    final_name: str,
+) -> None:
     expect = scenario["expect"]
     outcome = expect.get("outcome")
     if outcome == "error":
