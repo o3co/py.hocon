@@ -672,25 +672,7 @@ _REFUSED = " -> ConfigError"
 _PADDED_FLOAT = frozenset(r + _REFUSED for r in ("get_int a", "get_float a", "decode float a"))
 # " 1": integer text, which no read trims.
 _PADDED_INT = _PADDED_FLOAT | {"decode int a" + _REFUSED}
-# decode checks the requested path's subtree for placeholders, so a path below
-# a kept stack is NotResolved, where the getter reads it through the stack's
-# top object as Lightbend's does.
-_DECODE_KEPT = (
-    "py decode: a path below a kept stack is NotResolved where get_int reads "
-    "it through the top object (pending a py decode fix)"
-)
-_NOT_RESOLVED = " -> NotResolvedError"
 _GETTER_GAPS: dict[str, tuple[frozenset[str], str]] = {
-    "dr54-kept-stack-carries-reference-kept": (
-        frozenset({"decode int b.x" + _NOT_RESOLVED}), _DECODE_KEPT
-    ),
-    "dr56-shadow-skip-over-kept-stack": (
-        frozenset({"decode int a.x" + _NOT_RESOLVED, "decode int b.x" + _NOT_RESOLVED}),
-        _DECODE_KEPT,
-    ),
-    "dr57-alias-reaching-empty-kept-unresolved": (
-        frozenset({"decode int foo.a" + _NOT_RESOLVED}), _DECODE_KEPT
-    ),
     "dr63-number-string-trailing-space": (_PADDED_FLOAT, _XX171_TRIM),
     "dr64-number-string-trailing-tab": (_PADDED_FLOAT, _XX171_TRIM),
     "dr65-number-string-leading-space": (_PADDED_INT, _XX171_TRIM),
