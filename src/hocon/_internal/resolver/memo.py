@@ -27,15 +27,17 @@ from __future__ import annotations
 from collections.abc import Hashable
 from typing import Any
 
-from .values import Rest, Result, Slot, Stack, Subst, Val
+from .values import Path, Rest, Result, Slot, Stack, Subst, Val
 from .views import View, ViewKey
 
-__all__ = ["Memo", "RawSubstKey", "StackKey"]
+__all__ = ["Memo", "NotFoundKey", "RawSubstKey", "StackKey"]
 
 # (slot, id(stack), view mappings at or below the slot, restriction)
 StackKey = tuple[Slot, int, ViewKey, Rest | None]
 # (id(subst), view mappings, restriction)
 RawSubstKey = tuple[int, ViewKey, Rest]
+# (path looked up, view mappings, inside J7's second descent)
+NotFoundKey = tuple[Path, ViewKey, bool]
 
 
 class Memo:
@@ -49,6 +51,9 @@ class Memo:
         # J7: the second descent's own restricted results (see the module doc)
         self._raw_stack: dict[StackKey, tuple[Val, Stack]] = {}
         self._raw_subst: dict[RawSubstKey, tuple[Subst, Result]] = {}
+        # §3.4 / §11 J1: (path, view, inside J7's second descent) of a lookup
+        # that Lightbend's peek gave up on: not found. Never a value (§5.3).
+        self._notfound: dict[NotFoundKey, bool] = {}
         self._journal: list[tuple[dict[Any, Any], Hashable]] = []
 
     # ---- §5.4 rollback
@@ -112,3 +117,11 @@ class Memo:
 
     def put_raw_subst(self, key: RawSubstKey, s: Subst, result: Result) -> None:
         self._write(self._raw_subst, key, (s, result))
+
+    # ---- §3.4 / J1: a path the peek gave up on stays not found, per view
+
+    def not_found(self, key: NotFoundKey) -> bool:
+        return key in self._notfound
+
+    def put_not_found(self, key: NotFoundKey) -> None:
+        self._write(self._notfound, key, True)

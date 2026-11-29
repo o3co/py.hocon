@@ -52,6 +52,10 @@ class Below:
         self._fold = fold
         self._value: Substitute | None = None
 
+    def is_empty(self) -> bool:
+        """EMPTY (nothing below the entry), without folding anything."""
+        return self._start >= len(self._st)
+
     def value(self) -> Substitute:
         """EMPTY when there are no entries, the entry itself when there is
         one, else their fold (computed once)."""
@@ -94,7 +98,7 @@ class View:
     map the same slots and paths to the same substitute instances, which is
     what :attr:`key` captures; :attr:`slot_key` is the document-slot part."""
 
-    __slots__ = ("_m", "key", "slot_key")
+    __slots__ = ("_empties", "_m", "key", "slot_key")
 
     def __init__(self, m: dict[Hashable, tuple[Below, Path, bool]] | None = None) -> None:
         # mapping key -> (substitute, path of the slot, is a document slot)
@@ -106,6 +110,7 @@ class View:
             )
         else:
             self.key = self.slot_key = _NO_MAPPINGS
+        self._empties: list[tuple[Path, Below]] | None = None
 
     def get(self, slot: Slot) -> Substitute | None:
         """The slot's substitute, or None when the view does not map it."""
@@ -118,6 +123,21 @@ class View:
         m = dict(self._m)
         m[_mapping_key(slot)] = (sub, slot.path, not slot.synth)
         return View(m)
+
+    def empties(self) -> list[tuple[Path, Below]]:
+        """The mappings to EMPTY, as (slot path, substitute), listed once per
+        view (§4.3: a restricted result drops such keys, §10.2: by the view's
+        mappings, never by the object's keys)."""
+        if self._empties is None:
+            self._empties = [(p, sub) for sub, p, _ in self._m.values() if sub.is_empty()]
+        return self._empties
+
+    def paths_below(self, path: Path) -> list[Path]:
+        """The slot paths this view maps strictly below ``path`` (§3.4)."""
+        if not self._m:
+            return []
+        n = len(path)
+        return [p for _, p, _ in self._m.values() if len(p) > n and p[:n] == path]
 
     def below(self, path: Path, *, strict: bool = False) -> ViewKey:
         """The mappings of slots at (or, with ``strict``, strictly) below

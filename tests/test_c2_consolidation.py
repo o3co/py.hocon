@@ -1,0 +1,54 @@
+"""xx.hocon#167 (the C2 consolidation of the resolution model): what the
+fixtures (rv166-rv169, dr54-dr61) and the sibling gate do not reach."""
+
+from __future__ import annotations
+
+import pytest
+
+import hocon
+from hocon import ResolveError
+from hocon._internal.resolver.merge import fold_entries
+from hocon._internal.resolver.substitution_resolver import SubstitutionResolver
+from hocon._internal.resolver.types import ResolveOptions
+from hocon._internal.resolver.values import Obj, Patch, Scalar, Slot
+from hocon._internal.resolver.views import ROOT_VIEW, Below
+
+
+def test_an_ancestor_that_resolves_to_nothing_ends_the_lookup() -> None:
+    # Sibling gate A_02415 (the reference model's outcome in both modes):
+    # b's look-back ${?b} gives nothing, so ${b.x.z} and ${b.x} find nothing.
+    text = "c = ${b.x}\nb = ${?b}\nz.y.z = {}\nb = ${b.x.z}\n"
+    with pytest.raises(ResolveError, match="could not resolve"):
+        hocon.parse(text, env={})
+    cfg = hocon.parse(text, env={}, resolve_substitutions=False).resolve(
+        allow_unresolved=True, use_system_environment=False
+    )
+    assert not cfg.is_resolved()
+    with pytest.raises(hocon.NotResolvedError):
+        cfg.get_string("c")
+
+
+def _n(v: str) -> Scalar:
+    return Scalar(v, "number", False)
+
+
+def test_a_raw_leaf_binds_only_the_mapped_slots_of_its_own_path() -> None:
+    # §3.4 (#158): the raw leaf a's stack has three object entries. The view
+    # maps a.x: the entry that has x at a.x gets the mapped stack; an entry
+    # without x, and one whose x is another path's slot, are left as they are.
+    x = Slot("x", [_n("1")], ("a", "x"))
+    own = Obj({"x": x})
+    without = Obj({"y": Slot("y", [_n("2")], ("a", "y"))})
+    elsewhere = Obj({"x": Slot("x", [_n("3")], ("b", "x"))})
+    view = ROOT_VIEW.with_(x, Below([_n("7"), _n("8"), _n("9")], 1, fold_entries))
+    r = SubstitutionResolver(Obj({}), ResolveOptions())
+    st = [own, without, elsewhere]
+    bound = r._bind(st, view, view.paths_below(("a",)), 1)
+    assert bound is not st and bound[1] is without and bound[2] is elsewhere
+    assert isinstance(bound[0], Patch)
+    got = bound[0].get_field("x")
+    # the substitute below the first entry, folded: 8 ignores fallbacks
+    assert got is not None and [e.raw for e in got.stack if isinstance(e, Scalar)] == ["8"]
+    assert got.origin is x  # an alias of the mapped slot: the same identity
+    untouched = [without, elsewhere]
+    assert r._bind(untouched, view, [("a", "x")], 1) is untouched  # nothing mapped: the same stack

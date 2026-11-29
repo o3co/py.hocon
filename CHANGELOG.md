@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: the C2 consolidation of the resolution model**
+  ([xx.hocon#167](https://github.com/o3co/xx.hocon/pull/167)). With the
+  window above, these move py's results onto Lightbend 1.4.10's in these cases:
+  - **A look-back's raw leaf** (§3.4) resolves later as the look-back saw it:
+    slots below it that the look-back view maps carry their mapped stacks, as
+    in Lightbend's replaced tree.
+  - **A restricted result** drops a key other than the restriction's that
+    the view maps to EMPTY (§4.3), as an unrestricted one does.
+  - **Under `allow_unresolved`, a substitution of a pending merge** (§8.2):
+    a kept stack that carries ignored fallbacks stays the reference itself;
+    one with an object on top that does not carry them is substituted, and
+    in a concatenation it joins like an object that stays pending: an object
+    after it merges into it, whitespace after it is dropped, and next to a
+    list it raises `NotResolvedError` (it used to load, or raise a type
+    error).
+  - **The shadow skip of a stack walk** (§3.2 W2) also applies over a kept
+    stack whose top object already has the keys.
+  - **§11 J1:** a lookup through a merge stack whose key's collected stack
+    holds a non-object entry and does not ignore fallbacks is not found
+    (Lightbend's peek gives up), and stays not found for that path and view.
+    `b = ${?a.x}` over `a = ${U}`, `a = [${V}]`, `a = {x = ${?unset}}` now
+    reads the environment, and the rv117 / rv118 shapes are errors.
+  - **§11 J5, under `allow_unresolved`:** a lookup that reaches an emptied
+    field and finds nothing keeps a required substitution unresolved,
+    instead of a cycle error. Strict mode is unchanged.
+
 - **BREAKING: a new resolution layer — keep every assignment, and resolve
   `${}` only when a value is taken out** (the #67 window:
   [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) /

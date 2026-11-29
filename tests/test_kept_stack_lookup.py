@@ -198,10 +198,12 @@ def test_an_earlier_segment_is_resolved_toward_the_rest(text: str) -> None:
     "text", _orders("a = ${U}\na = [${V}]\na = {x = ${?unset}}\nc = ${a}", "b = ${?c.x}")
 )
 def test_a_list_before_the_kept_value_ends_the_walk(text: str) -> None:
-    # J1: the walk stops at the list, x is found and resolves to nothing, so b
-    # is absent in both orders (Lightbend reads the environment here).
+    # §11 J1 v5 (xx.hocon#167): the walk stops at the list, and x's collected
+    # stack (${?unset}) holds a non-object and does not ignore fallbacks, so
+    # Lightbend's peek gives up: c.x is not found and the environment is read,
+    # as in Lightbend, in both orders (it was "found", and b absent).
     cfg = _resolve(text, {"c.x": "E"})
-    assert not cfg.has("b")  # type: ignore[attr-defined]
+    assert cfg.get_string("b") == "E"  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("below", ["a = ${V}x", "a = [1] ${V}"])
