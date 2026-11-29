@@ -71,3 +71,39 @@ def test_a_pending_merge_whose_entries_only_hold_unresolved_values(text: str) ->
     cfg = hocon.parse(text, env={}, resolve_substitutions=False)
     with pytest.raises(hocon.NotResolvedError):
         cfg.resolve(allow_unresolved=True, use_system_environment=False)
+
+
+def test_a_long_run_of_objects_in_a_kept_concatenation_stays_flat() -> None:
+    # §8.2's join check over 1,500 object pieces before a list: the run is
+    # joined as consolidate joins it (one flat overlay), not one nested
+    # overlay per piece, which exhausted the stack (Codex review of #167).
+    text = "o = {0 = 42}\nx = " + " ".join(["${o}"] * 1500) + " [1] ${missing}\n"
+    cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+    assert not cfg.resolve(allow_unresolved=True, use_system_environment=False).is_resolved()
+
+
+def test_a_kept_stack_is_classified_once_for_all_its_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # §10.2: every ${b} meets the same memoized kept stack of N entries;
+    # whether it carries ignored fallbacks is computed once, not per
+    # reference (that was O(N) per reference: quadratic).
+    from hocon._internal.resolver import values
+
+    calls = [0]
+    orig = values.carries_stack
+
+    def counted(st: list[object]) -> bool:
+        calls[0] += 1
+        return orig(st)  # type: ignore[arg-type]
+
+    from hocon._internal.resolver import substitution_resolver
+
+    monkeypatch.setattr(values, "carries_stack", counted)
+    monkeypatch.setattr(substitution_resolver, "carries_stack", counted, raising=False)
+    n = 300
+    text = "b = {y = 1}\n" + "b = ${missing}\n" * n + "l = [" + ", ".join(["${b}"] * n) + "]\n"
+    hocon.parse(text, env={}, resolve_substitutions=False).resolve(
+        allow_unresolved=True, use_system_environment=False
+    )
+    assert calls[0] < 20

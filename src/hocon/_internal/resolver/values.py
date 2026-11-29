@@ -58,6 +58,8 @@ __all__ = [
     "ignores_fallbacks",
     "is_inert",
     "is_resolved",
+    "stack_carries",
+    "stack_keeps",
     "stack_ignores_fallbacks",
 ]
 
@@ -457,10 +459,12 @@ class Partial:
     """A merged value with several entries, top first (§3.2, §3.4). Produced
     only by a stack walk under a restriction."""
 
-    __slots__ = ("stack",)
+    __slots__ = ("_carries", "_keeps", "stack")
 
     def __init__(self, stack: Stack) -> None:
         self.stack = stack
+        self._carries: bool | None = None  # carries_stack(stack), once (§10.2)
+        self._keeps: bool | None = None  # an entry is kept unresolved, once
 
 
 class Unresolved:
@@ -479,7 +483,7 @@ class Unresolved:
     unresolved, which neither merges nor ends the walk (§3.2; Lightbend's
     delayed merge goes on below it too). A field keeps them as its stack."""
 
-    __slots__ = ("pieces", "stack", "value")
+    __slots__ = ("_carries", "_keeps", "pieces", "stack", "value")
 
     def __init__(
         self,
@@ -491,6 +495,27 @@ class Unresolved:
         self.value = value
         self.pieces = pieces
         self.stack = stack
+        self._carries: bool | None = None  # carries_stack(stack), once (§10.2)
+        self._keeps: bool | None = None  # an entry is kept unresolved, once
+
+
+def stack_keeps(v: Partial | Unresolved) -> bool:
+    """A multi-entry result has an entry that is itself kept unresolved
+    (§8.2: a kept stack), computed once per result (§10.2)."""
+    if v._keeps is None:
+        st = v.stack
+        v._keeps = st is not None and len(st) > 1 and any(isinstance(x, Unresolved) for x in st)
+    return v._keeps
+
+
+def stack_carries(v: Partial | Unresolved) -> bool:
+    """``carries_stack`` of a multi-entry result's entries, computed once per
+    result: a memoized result is met again by every reference to it, so
+    walking its N entries each time would be O(N) per reference (§10.2)."""
+    if v._carries is None:
+        assert v.stack is not None
+        v._carries = carries_stack(v.stack)
+    return v._carries
 
 
 class Missing:

@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     in a concatenation it joins like an object that stays pending: an object
     after it merges into it, whitespace after it is dropped, and next to a
     list it raises `NotResolvedError` (it used to load, or raise a type
-    error).
+    error). **Workaround**: give the substitution a value, or keep the merge
+    and the list in separate fields.
   - **The shadow skip of a stack walk** (§3.2 W2) also applies over a kept
     stack whose top object already has the keys.
   - **§11 J1:** a lookup through a merge stack whose key's collected stack
@@ -31,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (Lightbend's peek gives up), and stays not found for that path and view.
     `b = ${?a.x}` over `a = ${U}`, `a = [${V}]`, `a = {x = ${?unset}}` now
     reads the environment, and the rv117 / rv118 shapes are errors.
+    **Workaround**: read the key from a field whose assignments are all
+    objects, or write the key's value without the non-object assignment.
   - **§11 J5, under `allow_unresolved`:** a lookup that reaches an emptied
     field and finds nothing keeps a required substitution unresolved,
     instead of a cycle error. Strict mode is unchanged.

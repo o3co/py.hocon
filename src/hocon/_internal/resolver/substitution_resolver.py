@@ -19,7 +19,7 @@ from typing import Literal
 from ...errors import NotResolvedError, ResolveError
 from .limits import Limits
 from .memo import Memo, RawSubstKey
-from .merge import Overlay, consolidate, fallback, fold_entries, is_whitespace_string, join
+from .merge import Overlay, consolidate, fallback, fold_entries, is_whitespace_string
 from .substituted import Substituted
 from .types import ResolveOptions
 from .utils import path_to_key
@@ -40,11 +40,12 @@ from .values import (
     Subst,
     Unresolved,
     Val,
-    carries_stack,
     has_path,
     is_inert,
     is_resolved,
+    stack_carries,
     stack_ignores_fallbacks,
+    stack_keeps,
 )
 from .views import ROOT_VIEW, Empty, Substitute, Substitutes, View, ViewKey
 
@@ -172,7 +173,7 @@ class SubstitutionResolver:
                     r = self._resolve_subst(e, inner, restrict)
                 else:
                     r = self._resolve_concat(e, inner)
-            elif merged is not None and _shadowed(merged, e):  # W2 shadow skip
+            elif merged is not None and _shadowed(merged, e, kept):  # W2 shadow skip
                 continue
             elif isinstance(e, Obj):  # W4 forward
                 r = self._resolve_obj(e, view, restrict)
@@ -444,26 +445,34 @@ class SubstitutionResolver:
           object after it merges into it, the whitespace after it is
           dropped, and next to a list it is NotResolved (Lightbend converts
           an object next to a list, and an unresolved merge has no keys)."""
+        # A run of known pieces is joined with consolidate (left to right,
+        # objects merged into one flat overlay, §10.2) when the next kept
+        # piece needs its value, and at the end: the same joins in the same
+        # order as joining one piece at a time.
         run: list[Val] = []
-        prev: Val | None = None
-        pending = False  # prev is such a pending merge
+        last: Val | None = None  # the last kept piece, while run is empty
+        pending = False  # it is such a pending merge
         for x in pieces:
             if isinstance(x, Unresolved):
+                prev = self._join_run(run, c)[-1] if run else last
                 xp = _pending_object(x)
                 if xp and isinstance(prev, Lst):
                     raise self._pending_next_to_list(c)
-                run, prev, pending = [], x, xp
+                run, last, pending = [], x, xp
                 continue
             if pending:
                 if isinstance(x, Lst):
                     raise self._pending_next_to_list(c)
                 if isinstance(x, Obj) or is_whitespace_string(x):
                     continue
-            if run:
-                join(run, x, at_parse=False, line=c.line, col=c.col)
-            else:
-                run = [x]
-            prev, pending = run[-1], False
+            run.append(x)
+            pending = False
+        if run:
+            self._join_run(run, c)
+
+    @staticmethod
+    def _join_run(run: list[Val], c: Concat) -> list[Val]:
+        return consolidate(run, at_parse=False, line=c.line, col=c.col)
 
     def _pending_next_to_list(self, c: Concat) -> NotResolvedError:
         at = path_to_key(c.fpath)
@@ -801,19 +810,15 @@ def _kept_unresolved(v: Result) -> bool:
     )
 
 
-def _kept_stack_entries(r: Result) -> Stack | None:
-    """The entries of a multi-entry result that keeps a value unresolved
-    (§8.2: a kept stack), or None."""
-    st = r.stack if isinstance(r, Partial) else r.stack if isinstance(r, Unresolved) else None
-    if st is not None and len(st) > 1 and any(isinstance(x, Unresolved) for x in st):
-        return st
-    return None
-
-
 def _kept_carrying(r: Result) -> bool:
-    """§8.2: a kept stack that carries ignored fallbacks (§5.5)."""
-    st = _kept_stack_entries(r)
-    return st is not None and carries_stack(st)
+    """§8.2: a kept stack (a multi-entry result with an entry kept
+    unresolved) that carries ignored fallbacks (§5.5). An unrestricted
+    multi-entry result is kept apart only when an entry is or holds a value
+    kept unresolved (``Unresolved.stack``). Both answers are kept on the
+    result, which every reference to it meets again."""
+    if isinstance(r, (Unresolved, Partial)):
+        return stack_keeps(r) and stack_carries(r)
+    return False
 
 
 def _pending_object(x: Unresolved) -> bool:
@@ -823,7 +828,7 @@ def _pending_object(x: Unresolved) -> bool:
     st = x.stack
     # Any multi-entry value kept unresolved, also one whose entries only hold
     # an unresolved value (the model's Partial; not only a kept stack).
-    return st is not None and len(st) > 1 and isinstance(st[0], Obj) and not carries_stack(st)
+    return st is not None and len(st) > 1 and isinstance(st[0], Obj) and not stack_carries(x)
 
 
 def _peek_ignores(st: Stack, k: str) -> bool:
@@ -840,15 +845,17 @@ def _peek_ignores(st: Stack, k: str) -> bool:
     return False
 
 
-def _shadowed(merged: Stack, e: Val) -> bool:
+def _shadowed(merged: Stack, e: Val, kept: bool) -> bool:
     """§3.2 W2: ``e`` is a non-empty object every key of which ``merged``
     already has with a stack that ignores fallbacks. ``merged`` is a single
     object, or a kept stack (§8.2) with an object on top, whose keys are
     judged by the peek (Lightbend's ConfigDelayedMerge shadow check, which a
-    ConfigDelayedMergeObject passes, allKeysShadowed peeking each key)."""
+    ConfigDelayedMergeObject passes, allKeysShadowed peeking each key).
+    ``kept`` is the walk's own flag: an entry kept unresolved was folded,
+    which is what makes ``merged`` a kept stack (no scan, §10.2)."""
     if not isinstance(merged[0], Obj) or not isinstance(e, Obj):
         return False
-    if len(merged) > 1 and not any(isinstance(x, Unresolved) for x in merged):
+    if len(merged) > 1 and not kept:
         return False
     fields = e.fields  # e is a document entry: a plain object, never copied
     if not fields:
