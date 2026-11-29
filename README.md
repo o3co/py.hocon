@@ -835,9 +835,12 @@ When parsing untrusted HOCON input, be aware of:
   to exhaust the interpreter's stack. rs.hocon caps the same mapping at 64.
 - **Document nesting depth:** not capped. A document nested past what the
   interpreter's stack holds, or a substitution chain read from its far end
-  past it, fails as `ParseError` (from `parse`), `ResolveError` (from
-  `Config.resolve` / `resolve_with`) or `AdapterError` — never as a bare
-  `RecursionError` — but the depth at which that happens depends on how
+  past it, fails as `ParseError` (from `parse` / `parse_file`), `ResolveError`
+  (from `Config.resolve` / `resolve_with`, including the conversion of the
+  receiver and the source), `ConfigError` (from `from_map` and every other
+  `Config` method that walks a value: `with_fallback`, the getters,
+  `to_object`, `decode`, `render_hocon`, `[]`, `in`, `==`) or `AdapterError` —
+  never as a bare `RecursionError` — but the depth at which that happens depends on how
   deep the calling code already is, so validate size before parsing untrusted
   input (see above) rather than relying on a fixed level.
 

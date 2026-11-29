@@ -198,10 +198,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of an n-level path looks each level up once (n = 1,600: 29 s → 0.1 s); and
   overlays and restricted objects answer their key list and "carries ignored
   fallbacks" without building a field map. Values are unchanged.
-- **`Config.resolve()` and `resolve_with()` raise `ResolveError`, not a bare
-  `RecursionError`, past the interpreter's stack** (a substitution chain of
-  thousands of links read from its far end). `parse()` already raised
-  `ParseError` there.
+- **`Config` methods raise a typed error, not a bare `RecursionError`, past
+  the interpreter's stack.** `resolve()` and `resolve_with()` raise
+  `ResolveError` (a substitution chain of thousands of links read from its far
+  end, or a receiver or source thousands of levels deep, whose conversion
+  before the resolve was not guarded); `with_fallback`, the getters, `[]`,
+  `in`, `==`, `to_object`, `decode` and `render_hocon` raise `ConfigError`.
+  Each method is guarded as a whole. `parse()` already raised `ParseError`
+  there, and `from_map` `ConfigError`.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text, not a number**, as in Lightbend 1.4.10 (lightbend/config#861)
   — the same as a run that starts with `.`. Lightbend 1.4.9 and earlier, and
