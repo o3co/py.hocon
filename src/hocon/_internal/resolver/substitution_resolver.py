@@ -175,8 +175,7 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # W5: a missing entry contributes nothing
                 continue
             rs = _entries(r)
-            r_kept = any(isinstance(x, Unresolved) for x in rs)
-            if merged is not None and not kept and not r_kept:
+            if merged is not None and not kept:
                 # §10.2 item 9 (normative): an inert entry already folded in
                 # this walk, the same written occurrence under the same memo
                 # key (the memo hands out the same instance, so identity
@@ -184,13 +183,15 @@ class SubstitutionResolver:
                 # twice kept both copies at every level (2^n). A value that is
                 # not inert is folded again: a look-back below it sees that
                 # copy (rv159, rv160). Once a value kept unresolved (§8.2) is
-                # met, nothing is skipped: the kept form keeps every entry.
+                # met, nothing after it is skipped: the kept form keeps every
+                # entry. (The value kept unresolved is not inert, so it is
+                # never skipped itself.)
                 rs = [x for x in rs if not (seen.get(id(x)) is x and is_inert(x))]
                 if not rs:
                     continue
             for x in rs:
                 seen[id(x)] = x
-            kept = kept or r_kept
+            kept = kept or any(isinstance(x, Unresolved) for x in rs)
             if merged is None:
                 merged, owned = rs, False
             elif (

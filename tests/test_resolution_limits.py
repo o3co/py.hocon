@@ -464,8 +464,22 @@ def test_a_kept_concatenation_is_memoized_like_any_result(
         # limit_probes j10_document_list_folded_once: the document list met
         # twice under a restriction is folded once (§11 J10; Lightbend 17)
         ("p = ${?q}\nq = ${?p}${a}\na = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\n", 11),
+        # kept_guard_after_kept_value: once d's walk met the kept 1${b.y.k},
+        # the entries it already folded are kept again (Lightbend: four, 26)
+        ("p = ${?q}\nq = ${?p}${d}\nd = 1${b.y.k}\nd : ${?b} {}\nd = ${d}\n", 26),
+        # kept_guard_overlay_field: the same in an overlay's field fold (37)
+        (
+            "p = ${?q}\nq = ${?p}${b}\nc {x {x = {} {}, y : 1}}\nb = ${?c}\n"
+            "b : {y {}, k {}, x = ${c.k.x}}\nb : {}${?b}\n",
+            37,
+        ),
     ],
-    ids=["kept_duplicate_object", "j10_document_list_folded_once"],
+    ids=[
+        "kept_duplicate_object",
+        "j10_document_list_folded_once",
+        "kept_guard_after_kept_value",
+        "kept_guard_overlay_field",
+    ],
 )
 def test_round3_kept_form_weights(
     doc: str, weight: int, monkeypatch: pytest.MonkeyPatch
