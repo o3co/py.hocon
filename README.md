@@ -839,8 +839,13 @@ When parsing untrusted HOCON input, be aware of:
   (from `Config.resolve` / `resolve_with`, including the conversion of the
   receiver and the source), `ConfigError` (from `from_map` and every other
   `Config` method that walks a value: `with_fallback`, the getters,
-  `to_object`, `decode`, `render_hocon`, `[]`, `in`, `==`) or `AdapterError` —
-  never as a bare `RecursionError` — but the depth at which that happens depends on how
+  `to_object`, `decode`, `render_hocon`, `[]`, `in`, `==`) or `AdapterError`
+  (from every format adapter, for nesting past the stack; a mapped path past
+  64 segments is refused separately, see above) — never as a bare
+  `RecursionError`. (`copy.deepcopy` and `pickle` of such a value are Python's
+  own and are not covered.)
+  `decode` reports a `RecursionError` raised by code it calls (a dataclass
+  `__post_init__`, a validator) the same way. The depth at which this happens depends on how
   deep the calling code already is, so validate size before parsing untrusted
   input (see above) rather than relying on a fixed level.
 

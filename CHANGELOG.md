@@ -205,7 +205,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the resolve was not guarded); `with_fallback`, the getters, `[]`,
   `in`, `==`, `to_object`, `decode` and `render_hocon` raise `ConfigError`.
   Each method is guarded as a whole. `parse()` already raised `ParseError`
-  there, and `from_map` `ConfigError`.
+  there, and `from_map` `ConfigError`. The format adapters raise
+  `AdapterError` at every depth: the TOML adapter let `tomllib`'s
+  `RecursionError` escape (from about 330 levels of inline tables), the JSONC,
+  TOML and YAML adapters raised `ConfigError` instead of `AdapterError` where
+  only the conversion to a Config overflowed (deeply nested objects, from
+  about 500 levels), and the YAML adapter reported its parser's own
+  "maximum recursion depth" text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text, not a number**, as in Lightbend 1.4.10 (lightbend/config#861)
   — the same as a run that starts with `.`. Lightbend 1.4.9 and earlier, and

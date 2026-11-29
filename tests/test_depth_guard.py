@@ -41,11 +41,34 @@ _SETUP = textwrap.dedent(
             lst = HoconArray([lst])
         return Config(HoconObject({"k": v.fields["k"], "l": lst}))
 
-    def nested_dict():
+    def nested_dict(n=N):
         d = 1
-        for _ in range(N):
+        for _ in range(n):
             d = {"k": d}
         return d
+
+    def nest(open_, close, n):
+        return open_ * n + "1" + close * n
+
+    def toml_table(n):
+        return "a = " + nest("{b = ", "}", n)
+
+    def toml_array(n):
+        return "a = " + nest("[", "]", n)
+
+    def json_doc(n):
+        return '{"a": ' + nest("[", "]", n) + "}"
+
+    def json_objects(n):
+        return '{"a": ' + nest('{"a": ', "}", n) + "}"
+
+    def toml_dotted(n):
+        return ".".join(["a"] * n) + " = 1"
+
+    def yaml_flow(n):
+        return "a: " + nest("[", "]", n)
+
+    from hocon.adapters import json5, jsonc, toml, yaml
 
     DEEP = deep_object()
     DEEP2 = deep_object()
@@ -85,68 +108,89 @@ _RUN = (
         eval(call)
         print("no error")
     except Exception as e:
-        print(type(e).__module__ + "." + type(e).__name__)
+        print(type(e).__module__ + "." + type(e).__name__ + "|" + str(e))
     """
     )
 )
 
 _DEEP_TEXT = '"k = " + "{k = " * N + "1" + "}" * N'
+_PARSE_FILE = (
+    "(lambda d: (open(os.path.join(d, 'a.conf'), 'w').write("
+    + _DEEP_TEXT
+    + "), hocon.parse_file(os.path.join(d, 'a.conf'), env={})))(tempfile.mkdtemp())"
+)
+_PARSE = "hocon.errors.ParseError"
+_RESOLVE = "hocon.errors.ResolveError"
+_CONFIG = "hocon.errors.ConfigError"
+_ADAPTER = "hocon.adapters.AdapterError"
 
-# (entry point, call, the typed error it must raise)
+# (entry point, call, the typed error it must raise, the prefix of its message:
+# a Config method names itself; get_int / get_float go through get_number)
 _CASES = [
     # parse: the whole build, resolve and conversion
-    ("parse", f"hocon.parse({_DEEP_TEXT}, env={{}})", "ParseError"),
-    (
-        "parse_file",
-        "(lambda d: (open(os.path.join(d, 'a.conf'), 'w').write("
-        + _DEEP_TEXT
-        + "), hocon.parse_file(os.path.join(d, 'a.conf'), env={})))(tempfile.mkdtemp())",
-        "ParseError",
-    ),
-    ("from_map", "hocon.from_map(nested_dict())", "ConfigError"),
+    ("parse", f"hocon.parse({_DEEP_TEXT}, env={{}})", _PARSE, ""),
+    ("parse_file", _PARSE_FILE, _PARSE, ""),
+    ("from_map", "hocon.from_map(nested_dict())", _CONFIG, "from_map: "),
     # resolve / resolve_with: receiver and source conversions, the resolve,
     # key-shape filtering and placeholder stripping
-    ("resolve", "UNRES.resolve(use_system_environment=False)", "ResolveError"),
+    ("resolve", "UNRES.resolve(use_system_environment=False)", _RESOLVE, "resolve: "),
     (
         "resolve-allow-unresolved",
         "UNRES.resolve(allow_unresolved=True, use_system_environment=False)",
-        "ResolveError",
+        _RESOLVE,
+        "resolve: ",
     ),
-    ("resolve_with-receiver", "UNRES.resolve_with(SHALLOW)", "ResolveError"),
-    ("resolve_with-source", "SHALLOW_UNRES.resolve_with(DEEP)", "ResolveError"),
-    ("with_fallback-receiver", "DEEP.with_fallback(SHALLOW)", "ConfigError"),
-    ("with_fallback-fallback", "SHALLOW.with_fallback(DEEP)", "ConfigError"),
+    ("resolve_with-receiver", "UNRES.resolve_with(SHALLOW)", _RESOLVE, "resolve_with: "),
+    ("resolve_with-source", "SHALLOW_UNRES.resolve_with(DEEP)", _RESOLVE, "resolve_with: "),
+    ("with_fallback-receiver", "DEEP.with_fallback(SHALLOW)", _CONFIG, "with_fallback: "),
+    ("with_fallback-fallback", "SHALLOW.with_fallback(DEEP)", _CONFIG, "with_fallback: "),
     # export
-    ("to_object", "DEEP.to_object()", "ConfigError"),
-    ("render_hocon", "DEEP.render_hocon()", "ConfigError"),
-    ("decode", "DEEP.decode(Any)", "ConfigError"),
-    ("get", "DEEP.get('k')", "ConfigError"),
-    ("getitem", "DEEP['k']", "ConfigError"),
-    ("eq", "DEEP == DEEP2", "ConfigError"),
-    ("get_list", "DEEP.get_list('l')", "ConfigError"),
+    ("to_object", "DEEP.to_object()", _CONFIG, "to_object: "),
+    ("render_hocon", "DEEP.render_hocon()", _CONFIG, "render_hocon: "),
+    ("decode", "DEEP.decode(Any)", _CONFIG, "decode: "),
+    ("get", "DEEP.get('k')", _CONFIG, "get: "),
+    ("getitem", "DEEP['k']", _CONFIG, "__getitem__: "),
+    ("eq", "DEEP == DEEP2", _CONFIG, "__getitem__: "),
+    ("get_list", "DEEP.get_list('l')", _CONFIG, "get_list: "),
     # getters on a deep unresolved value: the placeholder check walks it
-    ("pending-get_string", "PENDING.get_string('k.x')", "ConfigError"),
-    ("pending-get_number", "PENDING.get_number('k.x')", "ConfigError"),
-    ("pending-get_int", "PENDING.get_int('k.x')", "ConfigError"),
-    ("pending-get_float", "PENDING.get_float('k.x')", "ConfigError"),
-    ("pending-get_boolean", "PENDING.get_boolean('k.x')", "ConfigError"),
-    ("pending-get_duration", "PENDING.get_duration('k.x')", "ConfigError"),
-    ("pending-get_bytes", "PENDING.get_bytes('k.x')", "ConfigError"),
-    ("pending-get_period", "PENDING.get_period('k.x')", "ConfigError"),
-    ("pending-get_value", "PENDING.get_value('k.x')", "ConfigError"),
-    ("pending-get_config", "PENDING.get_config('k.x')", "ConfigError"),
-    ("pending-get_list", "PENDING.get_list('k.x')", "ConfigError"),
-    ("pending-decode", "PENDING.decode(Any, 'k.x')", "ConfigError"),
-    ("pending-get", "PENDING.get('k')", "ConfigError"),
-    ("pending-getitem", "PENDING['k']", "ConfigError"),
-    ("pending-contains", "'k.x' in PENDING", "ConfigError"),
+    ("pending-get_string", "PENDING.get_string('k.x')", _CONFIG, "get_string: "),
+    ("pending-get_number", "PENDING.get_number('k.x')", _CONFIG, "get_number: "),
+    ("pending-get_int", "PENDING.get_int('k.x')", _CONFIG, "get_number: "),
+    ("pending-get_float", "PENDING.get_float('k.x')", _CONFIG, "get_number: "),
+    ("pending-get_boolean", "PENDING.get_boolean('k.x')", _CONFIG, "get_boolean: "),
+    ("pending-get_duration", "PENDING.get_duration('k.x')", _CONFIG, "get_duration: "),
+    ("pending-get_bytes", "PENDING.get_bytes('k.x')", _CONFIG, "get_bytes: "),
+    ("pending-get_period", "PENDING.get_period('k.x')", _CONFIG, "get_period: "),
+    ("pending-get_value", "PENDING.get_value('k.x')", _CONFIG, "get_value: "),
+    ("pending-get_config", "PENDING.get_config('k.x')", _CONFIG, "get_config: "),
+    ("pending-get_list", "PENDING.get_list('k.x')", _CONFIG, "get_list: "),
+    ("pending-decode", "PENDING.decode(Any, 'k.x')", _CONFIG, "decode: "),
+    ("pending-get", "PENDING.get('k')", _CONFIG, "get: "),
+    ("pending-getitem", "PENDING['k']", _CONFIG, "__getitem__: "),
+    ("pending-contains", "'k.x' in PENDING", _CONFIG, "__contains__: "),
 ]
 
+# The format adapters raise AdapterError at every depth. At 5,000 levels the
+# decoders overflow first (TOML tables and arrays, JSONC, JSON5, the YAML
+# parser). The 700-level object cases are decoded without overflowing (JSONC
+# objects, TOML dotted keys, a YAML tree handed in) and overflow only in the
+# conversion to a Config, where from_map's own guard used to give ConfigError.
+_CASES += [
+    ("toml-table-5000", "toml.parse(toml_table(5000))", _ADAPTER, "toml: "),
+    ("toml-array-5000", "toml.parse(toml_array(5000))", _ADAPTER, "toml: "),
+    ("jsonc-array-5000", "jsonc.parse(json_doc(5000))", _ADAPTER, "jsonc: "),
+    ("json5-5000", "json5.parse(json_doc(5000))", _ADAPTER, "json5: "),
+    ("yaml-parse-5000", "yaml.parse(yaml_flow(5000))", _ADAPTER, "yaml: "),
+    ("yaml-from_value-5000", "yaml.from_value(nested_dict(5000))", _ADAPTER, "yaml: "),
+    ("jsonc-object-700", "jsonc.parse(json_objects(700))", _ADAPTER, "jsonc: "),
+    ("toml-dotted-700", "toml.parse(toml_dotted(700))", _ADAPTER, "toml: "),
+    ("yaml-from_value-700", "yaml.from_value(nested_dict(700))", _ADAPTER, "yaml: "),
+]
 
 @pytest.mark.parametrize(
-    ("call", "want"), [(c[1], c[2]) for c in _CASES], ids=[c[0] for c in _CASES]
+    ("call", "error", "prefix"), [c[1:] for c in _CASES], ids=[c[0] for c in _CASES]
 )
-def test_a_value_past_the_stack_is_a_typed_error(call: str, want: str) -> None:
+def test_a_value_past_the_stack_is_a_typed_error(call: str, error: str, prefix: str) -> None:
     done = subprocess.run(
         [sys.executable, "-c", _RUN, call],
         capture_output=True,
@@ -155,4 +199,8 @@ def test_a_value_past_the_stack_is_a_typed_error(call: str, want: str) -> None:
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
-    assert done.stdout.strip() == f"hocon.errors.{want}"
+    got, _, message = done.stdout.strip().partition("|")
+    assert got == error, done.stdout[-500:]
+    # The depth guard's own error, from the entry point named, not some other
+    # error of that class reached on the way.
+    assert message.startswith(prefix) and "nested too deeply" in message, message[:300]

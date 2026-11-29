@@ -811,8 +811,11 @@ cfg = from_value(pyyaml.safe_load(src), "their-file.yml")
   スタックを超える長さの置換の連鎖を末端から読む場合は、`ParseError` (`parse` / `parse_file` から)、
   `ResolveError` (`Config.resolve` / `resolve_with` から。receiver と source の変換を含む)、
   `ConfigError` (`from_map` と、値をたどる他の `Config` のメソッド: `with_fallback`、ゲッター、
-  `to_object`、`decode`、`render_hocon`、`[]`、`in`、`==` から) または `AdapterError` として失敗し、
-  素の `RecursionError` にはなりません。
+  `to_object`、`decode`、`render_hocon`、`[]`、`in`、`==` から) または `AdapterError` (各フォーマット
+  アダプタから。64 セグメントを超える対応づけパスは上記のとおり別に拒否されます) として失敗し、素の
+  `RecursionError` にはなりません (そのような値の `copy.deepcopy` と `pickle` は Python 自身の処理で、
+  対象外です)。`decode` が呼ぶコード
+  (dataclass の `__post_init__` やバリデータ) が送出した `RecursionError` も同じように報告されます。
   ただし、それが起きる深さは呼び出し側のコードがすでにどれだけ深いかで変わるので、
   固定の段数に頼らず、信頼できない入力はパースの前にサイズを検証してください (上記)。
 

@@ -21,14 +21,20 @@ __all__ = ["empty", "from_map"]
 
 def from_map(values: dict[str, Any], origin_description: str | None = None) -> Config:
     """Construct a resolved Config from a plain ``dict``."""
-    # Every adapter funnels its decoded tree through here, and the coercion
-    # below recurses once per level, so this is the one place that has to keep
-    # a too-deep tree from leaving as a RecursionError (see _internal.depth).
-    fields = guard_recursion(
-        lambda: _coerce_object(values, ""),
+    # The coercion recurses once per level, so a too-deep tree must not leave
+    # as a RecursionError (see _internal.depth).
+    return guard_recursion(
+        lambda: from_map_unguarded(values, origin_description),
         lambda msg: ConfigError(f"from_map: {msg}", ""),
     )
-    return Config._from_resolved_value(HoconObject(fields), origin_description)
+
+
+def from_map_unguarded(values: dict[str, Any], origin_description: str | None = None) -> Config:
+    """Internal: :func:`from_map` without its depth guard, so it can raise a
+    bare ``RecursionError``. Only for a caller that guards the whole of its
+    own entry point and maps a too-deep value to its own error (the format
+    adapters raise ``AdapterError``); not part of the public API."""
+    return Config._from_resolved_value(HoconObject(_coerce_object(values, "")), origin_description)
 
 
 def empty(origin_description: str | None = None) -> Config:

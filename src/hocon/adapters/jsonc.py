@@ -15,9 +15,8 @@ from typing import Any
 from .._internal.depth import guard_recursion
 from .._internal.text import strip_bom
 from ..config import Config
-from ..value_factory import from_map
 from . import AdapterError
-from ._tree import common_scalar, object_root
+from ._tree import common_scalar, to_config
 
 __all__ = ["parse", "parse_file", "strip_comments"]
 
@@ -47,7 +46,7 @@ def parse(input_text: str, origin_description: str | None = None) -> Config:
     except json.JSONDecodeError as e:
         raise AdapterError(f"jsonc: {e}") from None
     _reject_lone_surrogates(doc)
-    return from_map(object_root(doc, "jsonc", _scalar), origin_description)
+    return to_config(doc, "jsonc", _scalar, origin_description)
 
 
 def parse_file(path: str | Path) -> Config:
