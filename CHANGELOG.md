@@ -43,10 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `a { b = x=y }` and `b = ${a}:x` are rejected. py read them as text.
   **Workaround**: quote the value (`a = "x:y"`, or `a = x":"y`).
 - **BREAKING: `decode` to `int` reads number text as Lightbend does**
-  ([py.hocon#86](https://github.com/o3co/py.hocon/issues/86)): only code
-  points up to U+0020 are trimmed, and underscores or non-ASCII digits are
-  not a number (Lightbend's `Double.parseDouble`). `"1.0\u0085"`,
-  `"1.0\u00a0"` and `"1_0.0"` are now a `ConfigError` (they gave 1 and 10).
+  ([py.hocon#86](https://github.com/o3co/py.hocon/issues/86)): leading and
+  trailing code points up to U+0020 are still trimmed, so `"1.0 "`, `" 1.0"`
+  and `"1.0\t"` still give 1. Other whitespace is no longer trimmed, and
+  underscores or non-ASCII digits are not a number (Lightbend's
+  `Double.parseDouble`): `"1.0\u0085"` (NEL), `"1.0\u00a0"` (NBSP) and
+  `"1_0.0"` are now a `ConfigError` (they gave 1, 1 and 10).
   **Workaround**: write the number without the extra character.
 
 - **BREAKING: a new resolution layer — keep every assignment, and resolve

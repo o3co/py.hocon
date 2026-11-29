@@ -18,7 +18,7 @@ class _I:
 
 @pytest.mark.parametrize(
     "text",
-    ["1.0\u0085", "1.0 ", " 1.0", "1_0.0", "1.0_0", "١.0", "1.٠"],
+    ["1.0\u0085", "1.0\u00a0", "\u20281.0", "1_0.0", "1.0_0", "\u0661.0", "1.\u0660"],
     ids=[
         "nel",
         "nbsp",
@@ -38,6 +38,9 @@ def test_text_lightbend_does_not_parse_is_not_an_int(text: str) -> None:
     ("text", "want"),
     [
         ("1.0", 1),
+        ("1.0 ", 1),
+        (" 1.0", 1),
+        ("1.0\t", 1),
         (" 1.0\t", 1),
         ("\x001.0\x1f", 1),
         ("1e1", 10),
@@ -46,7 +49,19 @@ def test_text_lightbend_does_not_parse_is_not_an_int(text: str) -> None:
         ("5.", 5),
         ("1.0e+2", 100),
     ],
-    ids=["plain", "ascii-space-tab", "c0-controls", "exponent", "negative", "plus", "dot", "exp+"],
+    ids=[
+        "plain",
+        "trailing-space",
+        "leading-space",
+        "trailing-tab",
+        "ascii-space-tab",
+        "c0-controls",
+        "exponent",
+        "negative",
+        "plus",
+        "dot",
+        "exp+",
+    ],
 )
 def test_whole_number_text_is_an_int(text: str, want: int) -> None:
     # Java's trim(): every code point up to U+0020 at either end
