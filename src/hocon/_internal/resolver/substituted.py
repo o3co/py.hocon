@@ -69,8 +69,11 @@ class Substituted(Obj):
             elif carries_stack(f.stack):
                 # Any other child that carries ignored fallbacks is replaced by
                 # a reference to the same path, resolved later like any other.
+                # Its marker is the document reference at the root of the
+                # creation chain with its path, not the new instance (§6.1, J8).
                 s = self.subst
-                ref = Subst((*self.path, k), s.optional, s.prefix_len, False, s.line, s.col)
+                root = s if s.root is None else s.root
+                ref = Subst((*self.path, k), s.optional, s.prefix_len, False, s.line, s.col, root)
                 f = Slot(k, [ref], f.path, True)
         self._cache[k] = f
         return f

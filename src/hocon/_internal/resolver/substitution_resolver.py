@@ -13,7 +13,7 @@ on its path, each restricted to the next key (§3.3, §3.4).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from typing import Literal
 
 from ...errors import NotResolvedError, ResolveError
@@ -55,7 +55,7 @@ class _ReEntry(Exception):
     catching frame's own, the break is a self re-entry)."""
 
     def __init__(
-        self, kind: Literal["marker", "empty"], marker: tuple[int, ViewKey] | None = None
+        self, kind: Literal["marker", "empty"], marker: tuple[Hashable, ViewKey] | None = None
     ) -> None:
         super().__init__(kind)
         self.kind = kind
@@ -85,7 +85,7 @@ class SubstitutionResolver:
         # §5.5: one Substituted per (value, substitution), holding both.
         self.substituted: dict[tuple[int, int], tuple[Substituted, Obj]] = {}
         # §6.1: the active (Subst, View) pairs.
-        self.active: set[tuple[int, ViewKey]] = set()
+        self.active: set[tuple[Hashable, ViewKey]] = set()
         # §10.3: the limits after a cycle break. V counts ``documents``, the
         # documents resolved together (default: the root alone).
         self.limits = Limits(
@@ -427,8 +427,9 @@ class SubstitutionResolver:
             raw_hit = self.memo.raw_subst(raw_key)
             if raw_hit is not None:
                 return raw_hit
-        # §6.1: only document-slot mappings make a marker fresh (§3.5).
-        marker = (id(s), view.slot_key)
+        # §6.1: only document-slot mappings make a marker fresh (§3.5); a
+        # substitution §5.5 created is marked by its root and path (J8).
+        marker = (s.marker, view.slot_key)
         if marker in self.active:
             raise _ReEntry("marker", marker)  # §6.2 (a)
         self.limits.frame_started(s)  # §10.3: a lookup, counted while armed

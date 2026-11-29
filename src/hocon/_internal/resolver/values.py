@@ -22,13 +22,14 @@ Nothing outside this package sees them.
   concatenation, a stack where nothing contributed).
 
 Identity matters: a :class:`Subst` occurrence, a :class:`Concat` and a
-:class:`Slot` are memoized and marked by instance (§5, §6), so none of them
-defines ``__eq__``.
+:class:`Slot` are memoized by instance (§5), and a document :class:`Subst` is
+marked by instance (§6.1; a created one by :attr:`Subst.marker`), so none of
+them defines ``__eq__``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from typing import Final
 
 from ...value import ScalarValueType
@@ -241,9 +242,19 @@ class Subst:
     ``prefix_len`` is the number of segments the include added, so
     ``path[prefix_len:]`` is the path as written. ``list_suffix`` marks
     ``${X[]}`` (S13c). ``line`` / ``col`` locate it for error messages.
+
+    ``root`` is None for a substitution written in the document (including
+    the relativized copies of §7.1). For one that §5.5 creates, it is the
+    document substitution at the root of the chain of lookups that produced
+    the object it was created in. :attr:`marker` is its cycle-marker identity
+    (§6.1): a document substitution is its own instance; a created one is
+    (its root, its path), the same marker however often §5.5 creates it
+    (§10.1, §11 J8 [o3co]). Marked by instance, a merged-leaf look-back that
+    rebuilds the object every round created a fresh marker every round and
+    recursed without bound (rv150, rv152, rv153).
     """
 
-    __slots__ = ("col", "line", "list_suffix", "optional", "path", "prefix_len")
+    __slots__ = ("col", "line", "list_suffix", "marker", "optional", "path", "prefix_len", "root")
 
     def __init__(
         self,
@@ -253,6 +264,7 @@ class Subst:
         list_suffix: bool = False,
         line: int = 0,
         col: int = 0,
+        root: Subst | None = None,
     ) -> None:
         self.path = path
         self.optional = optional
@@ -260,6 +272,10 @@ class Subst:
         self.list_suffix = list_suffix
         self.line = line
         self.col = col
+        self.root = root
+        # The root outlives the resolve (the tree holds it), so its id is a
+        # stable part of the marker.
+        self.marker: Hashable = id(self) if root is None else (id(root), path)
 
 
 class Concat:
