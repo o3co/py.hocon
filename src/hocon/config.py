@@ -20,6 +20,7 @@ from ._internal.resolver.resolver import (
     contains_placeholders,
     partial_root,
     pending_view,
+    probe_scalar,
     resolve_tree,
     resolve_with_tree,
     same_marks,
@@ -680,6 +681,19 @@ class Config(Mapping[str, Any]):
         return val_contains_placeholders(cur)
 
     def _require_scalar(self, path: str) -> HoconScalar:
+        if not self._resolved and self._pending is not None:
+            # An unresolved Config: the getter contract of probe_scalar (a
+            # kept stack with an object on top is a TypeError, a path passes
+            # through its top object only where the key ignores fallbacks).
+            kind, found = probe_scalar(self._pending, _split_config_path(path))
+            if kind == "value":
+                assert found is not None
+                return found
+            if kind == "missing":
+                raise ConfigError(f"path not found: {path}", path)
+            if kind == "NotResolved":
+                raise NotResolvedError(path)
+            raise ConfigError(f"expected scalar at {path}", path)
         v = self._lookup_node(path)
         if v is None:
             if not self._resolved and self._subtree_has_placeholders(path):

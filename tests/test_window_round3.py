@@ -567,3 +567,57 @@ def test_j10_keeps_lightbends_error_category() -> None:
         _value("a = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\nc : ${?c}\nc.y = ${c.y}\n")
     assert "part of a cycle" not in str(e.value)
 
+
+def _getter(cfg: hocon.Config, path: str) -> Any:
+    """The scenario runners' probe: the string getter, then the error."""
+    try:
+        return cfg.get_string(path)
+    except hocon.NotResolvedError:
+        return "NotResolved"
+    except hocon.ConfigError as e:
+        return "missing" if "path not found" in str(e) else "TypeError"
+
+
+def test_getter_contract_on_kept_values() -> None:
+    # dr53 (J10's shape under allow_unresolved) and dr50's corrected getter:
+    # an object, a list or a kept stack with an object on top is a TypeError;
+    # any other kept value NotResolved; a path passes through an object, and
+    # through a kept stack's top object only where the key ignores fallbacks.
+    dr53 = _deferred("a = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\na.x = {y = 1}\n").resolve(
+        allow_unresolved=True, use_system_environment=False
+    )
+    assert not dr53.is_resolved()
+    got = [_getter(dr53, p) for p in ("a.x", "a.x.y", "c.y.x")]
+    assert got == ["TypeError", "1", "NotResolved"]
+    dr50 = _deferred("b = {y = ${a.y}} ${U}\nb.y = 1\na = ${U} ${?b.x}\n").resolve(
+        allow_unresolved=True, use_system_environment=False
+    )
+    assert [_getter(dr50, p) for p in ("a", "b", "b.y", "b.x")] == [
+        "NotResolved",
+        "TypeError",  # a kept stack with an object on top
+        "1",  # y = 1 ignores fallbacks: the peek passes through
+        "NotResolved",  # x is not in the top object: the kept ${U} may hold it
+    ]
+    kept = _deferred("a = ${U}\na = {x = {m = 1}, n = [1]}\n").resolve(
+        allow_unresolved=True, use_system_environment=False
+    )
+    assert [_getter(kept, p) for p in ("a.x", "a.x.m", "a.n", "a.n.k")] == [
+        "NotResolved",  # an object does not ignore fallbacks
+        "NotResolved",
+        "TypeError",  # a resolved list ignores fallbacks: passed, then a list
+        "TypeError",  # below a list
+    ]
+    # x is an object flagged over 5 (F6): it ignores fallbacks, so the peek
+    # passes through it; a key it lacks is missing, not NotResolved. Paths
+    # beside the kept value read as in any Config.
+    flagged = _deferred(
+        "a = ${U}\na = {x = 5, x = {m = 1}}\ns = 1\nb = {x = 1}\nb = ${U}\n"
+    ).resolve(allow_unresolved=True, use_system_environment=False)
+    assert [_getter(flagged, p) for p in ("a.x.m", "a.x.zz", "s", "s.k", "nope", "b.x")] == [
+        "1",
+        "missing",
+        "1",
+        "TypeError",  # below a scalar
+        "missing",
+        "NotResolved",  # the kept ${U} on top is not an object
+    ]

@@ -113,7 +113,24 @@ _SETUP = textwrap.dedent(
             pending=HoconObject({"k": v}),
         )
 
-    UNRES, PENDING = deep_unresolved(), deep_pending()
+    def deep_peek():
+        # k = a kept stack whose top object is an overlay nested N deep: the
+        # scalar getters' peek (k.x) asks it for x, which recurses per level
+        from hocon._internal.resolver.merge import Overlay
+        from hocon._internal.resolver.values import Scalar, Unresolved
+
+        o = Obj({"x": Slot("x", [Scalar("1", "number", False)], ("k", "x"))})
+        for _ in range(N):
+            o = Overlay([o])
+        return Config(
+            HoconObject({}),
+            resolved=False,
+            res_obj_root=SHALLOW_UNRES._res_obj_root,
+            resolve_opts=ResolveOptions(),
+            pending=HoconObject({"k": Placeholder([o, Unresolved(Subst(("U",), False))])}),
+        )
+
+    UNRES, PENDING, PEEK = deep_unresolved(), deep_pending(), deep_peek()
     assert not UNRES.is_resolved() and not PENDING.is_resolved()
     """
 )
@@ -172,15 +189,17 @@ _CASES = [
     ("getitem", "DEEP['k']", _CONFIG, "__getitem__: "),
     ("eq", "DEEP == DEEP2", _CONFIG, "__getitem__: "),
     ("get_list", "DEEP.get_list('l')", _CONFIG, "get_list: "),
-    # getters on a deep unresolved value: the placeholder check walks it
-    ("pending-get_string", "PENDING.get_string('k.x')", _CONFIG, "get_string: "),
-    ("pending-get_number", "PENDING.get_number('k.x')", _CONFIG, "get_number: "),
-    ("pending-get_int", "PENDING.get_int('k.x')", _CONFIG, "get_number: "),
-    ("pending-get_float", "PENDING.get_float('k.x')", _CONFIG, "get_number: "),
-    ("pending-get_boolean", "PENDING.get_boolean('k.x')", _CONFIG, "get_boolean: "),
-    ("pending-get_duration", "PENDING.get_duration('k.x')", _CONFIG, "get_duration: "),
-    ("pending-get_bytes", "PENDING.get_bytes('k.x')", _CONFIG, "get_bytes: "),
-    ("pending-get_period", "PENDING.get_period('k.x')", _CONFIG, "get_period: "),
+    # the scalar getters through a kept stack whose top object is a deeply
+    # nested overlay (the peek asks it for the key), and the other getters on
+    # a deep unresolved value (the placeholder check walks it)
+    ("peek-get_string", "PEEK.get_string('k.x')", _CONFIG, "get_string: "),
+    ("peek-get_number", "PEEK.get_number('k.x')", _CONFIG, "get_number: "),
+    ("peek-get_int", "PEEK.get_int('k.x')", _CONFIG, "get_number: "),
+    ("peek-get_float", "PEEK.get_float('k.x')", _CONFIG, "get_number: "),
+    ("peek-get_boolean", "PEEK.get_boolean('k.x')", _CONFIG, "get_boolean: "),
+    ("peek-get_duration", "PEEK.get_duration('k.x')", _CONFIG, "get_duration: "),
+    ("peek-get_bytes", "PEEK.get_bytes('k.x')", _CONFIG, "get_bytes: "),
+    ("peek-get_period", "PEEK.get_period('k.x')", _CONFIG, "get_period: "),
     ("pending-get_value", "PENDING.get_value('k.x')", _CONFIG, "get_value: "),
     ("pending-get_config", "PENDING.get_config('k.x')", _CONFIG, "get_config: "),
     ("pending-get_list", "PENDING.get_list('k.x')", _CONFIG, "get_list: "),

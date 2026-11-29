@@ -446,11 +446,22 @@ def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> None:
     assert not unknown, f"{stem}: unsupported getter assertion keys {sorted(unknown)}"
     path = g["path"]
     if "expectError" in g:
-        assert g["expectError"] == "NotResolved", (
-            f"{stem}: unsupported expectError {g['expectError']!r}"
-        )
-        with pytest.raises(NotResolvedError):
+        # The string getter, as the fixture conventions' "Getter assertions"
+        # probe (Lightbend's getString): NotResolved for a kept value it
+        # cannot see through, TypeError (a ConfigError that is not
+        # NotResolvedError and not "path not found") for an object, a list,
+        # a kept stack with an object on top, or a path below a scalar or list.
+        want = g["expectError"]
+        assert want in ("NotResolved", "TypeError"), f"{stem}: unsupported expectError {want!r}"
+        with pytest.raises(ConfigError) as e:
             cfg.get_string(path)
+        err = e.value
+        where = f"{stem}: getter {path!r}: {err!r}"
+        if want == "NotResolved":
+            assert isinstance(err, NotResolvedError), where
+        else:
+            assert not isinstance(err, NotResolvedError), where
+            assert "path not found" not in str(err), where
         return
     if "expectString" in g:
         assert cfg.get_string(path) == g["expectString"], f"{stem}: getter {path!r}"
