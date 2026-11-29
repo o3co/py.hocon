@@ -292,8 +292,14 @@ def _float_spelled_whole_to_int(raw: str) -> int | None:
     """
     if not any(c in raw for c in ".eE"):
         return None
+    # As Lightbend's Double.parseDouble: Java's trim() (only code points up to
+    # U+0020), and only ASCII digits, no underscores; Python's Decimal and
+    # str.strip() accept more (py.hocon#86).
+    text = _java_trim(raw)
+    if not text.isascii() or "_" in text:
+        return None
     try:
-        d = Decimal(raw.strip())
+        d = Decimal(text)
     except InvalidOperation:
         return None
     if not d.is_finite() or d != d.to_integral_value():
@@ -301,6 +307,16 @@ def _float_spelled_whole_to_int(raw: str) -> int | None:
     if d.adjusted() >= 19:
         return None
     return int(d.to_integral_value())
+
+
+def _java_trim(s: str) -> str:
+    """Java's ``String.trim()``: every code point up to U+0020 at either end."""
+    start, end = 0, len(s)
+    while start < end and s[start] <= " ":
+        start += 1
+    while end > start and s[end - 1] <= " ":
+        end -= 1
+    return s[start:end]
 
 
 def _key_candidates(name: str, alias: str | None) -> list[str]:
