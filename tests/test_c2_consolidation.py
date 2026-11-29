@@ -107,3 +107,40 @@ def test_a_kept_stack_is_classified_once_for_all_its_references(
         allow_unresolved=True, use_system_environment=False
     )
     assert calls[0] < 20
+
+
+@pytest.mark.parametrize("allow_unresolved", [False, True], ids=["strict", "allow-unresolved"])
+def test_w2_shadow_check_does_not_rescan_the_stack(
+    monkeypatch: pytest.MonkeyPatch, allow_unresolved: bool
+) -> None:
+    # §10.2: a restricted ${a.x} walks objects alternating with raw lists;
+    # each object's W2 shadow check (§3.2) reads the walk's kept flag rather
+    # than scanning the stack merged so far for an Unresolved entry, which
+    # was O(N) per object: quadratic. Count the Unresolved type checks the
+    # resolver makes for N and 2N objects: linear growth is about 2x.
+    import builtins
+
+    from hocon._internal.resolver import substitution_resolver
+    from hocon._internal.resolver.values import Unresolved
+
+    calls = [0]
+
+    def counted(obj: object, cls: type | tuple[type, ...]) -> bool:
+        if cls is Unresolved:
+            calls[0] += 1
+        return builtins.isinstance(obj, cls)
+
+    monkeypatch.setattr(substitution_resolver, "isinstance", counted, raising=False)
+
+    def count(n: int) -> int:
+        calls[0] = 0
+        text = "r = ${a.x}\n" + "a = [${?v}]\na = {x = 1}\n" * n + "a = {x = 1, y = ${?u}}\n"
+        cfg = hocon.parse(text, env={}, resolve_substitutions=False).resolve(
+            allow_unresolved=allow_unresolved, use_system_environment=False
+        )
+        assert cfg.get_int("r") == 1
+        return calls[0]
+
+    small, large = count(200), count(400)
+    assert small > 0
+    assert large < 3 * small, (small, large)
