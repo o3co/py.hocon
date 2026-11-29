@@ -119,6 +119,13 @@ class View:
         entry = self._m.get(_mapping_key(slot))
         return entry[0].value() if entry is not None else None
 
+    def substitute_of(self, slot: Slot) -> Below | None:
+        """The slot's substitute as a reference, without folding it."""
+        if not self._m:
+            return None
+        entry = self._m.get(_mapping_key(slot))
+        return entry[0] if entry is not None else None
+
     def with_(self, slot: Slot, sub: Below) -> View:
         m = dict(self._m)
         m[_mapping_key(slot)] = (sub, slot.path, not slot.synth)

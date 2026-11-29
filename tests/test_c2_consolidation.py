@@ -52,3 +52,22 @@ def test_a_raw_leaf_binds_only_the_mapped_slots_of_its_own_path() -> None:
     assert got.origin is x  # an alias of the mapped slot: the same identity
     untouched = [without, elsewhere]
     assert r._bind(untouched, view, [("a", "x")], 1) is untouched  # nothing mapped: the same stack
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "c = [${m}]\nc = {a = ${n}}\nd = ${c} [1]\n",
+        "c = [${m}]\nc = {a = ${n}}\nd = [1] ${c}\n",
+        "c = [${m}]\nc = {a = ${n}}\nd = ${c} {y = 1}\ne = ${d} [1]\n",
+    ],
+    ids=["before-list", "after-list", "merged-then-list"],
+)
+def test_a_pending_merge_whose_entries_only_hold_unresolved_values(text: str) -> None:
+    # §8.2 (xx.hocon#167 dk2): c keeps two entries, each only holding an
+    # unresolved value, the top an object that carries no ignored fallbacks:
+    # a pending merge, NotResolved next to a list, as the reference model
+    # (py had required an entry kept unresolved itself; review of #167).
+    cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+    with pytest.raises(hocon.NotResolvedError):
+        cfg.resolve(allow_unresolved=True, use_system_environment=False)

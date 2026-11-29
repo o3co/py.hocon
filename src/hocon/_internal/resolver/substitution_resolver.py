@@ -298,7 +298,7 @@ class SubstitutionResolver:
             if key == k:
                 continue
             f = res.get_field(key)
-            if f is not None and view.get(f) is sub.value():
+            if f is not None and view.substitute_of(f) is sub:
                 res = Patch(res, key, None)
         return res
 
@@ -821,13 +821,9 @@ def _pending_object(x: Unresolved) -> bool:
     fallbacks (Lightbend's ConfigDelayedMergeObject that its reference
     substitutes)."""
     st = x.stack
-    return (
-        st is not None
-        and len(st) > 1
-        and isinstance(st[0], Obj)
-        and any(isinstance(y, Unresolved) for y in st)
-        and not carries_stack(st)
-    )
+    # Any multi-entry value kept unresolved, also one whose entries only hold
+    # an unresolved value (the model's Partial; not only a kept stack).
+    return st is not None and len(st) > 1 and isinstance(st[0], Obj) and not carries_stack(st)
 
 
 def _peek_ignores(st: Stack, k: str) -> bool:
