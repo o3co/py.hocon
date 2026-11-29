@@ -38,8 +38,11 @@ corpus uses, verified by inspection; anything else raises ``_YamlSubsetError``):
 
 Error-category mapping for py.hocon (fixture README §"Error category mapping"):
 ``ParseError`` → ``hocon.ParseError``; ``ResolveError`` → ``hocon.ResolveError``;
-``NotResolved`` → ``hocon.NotResolvedError``; ``TypeError`` → ``ResolveError``
-or ``ConfigError`` (py raises concat type errors from the resolver, S10.13);
+``NotResolved`` → ``hocon.NotResolvedError``; ``TypeError`` → a concatenation
+type error (a ``ResolveError`` whose message starts "cannot concatenate", raised
+while parsing or resolving, S10.4 / S10.13; py has no subclass for it) or a
+wrong-type ``ConfigError`` from ``parse`` / ``extract`` (an array root, "expected
+<type> at …"), not "path not found" (Lightbend's Missing) nor NotResolved;
 ``CycleError`` → ``ResolveError`` (py has no dedicated cycle class — explicitly
 allowed by the dr06/dr18 fixture notes).
 """
@@ -401,6 +404,23 @@ _CATEGORY_TYPES: dict[str, tuple[type[BaseException], ...]] = {
     "CycleError": (ResolveError,),
 }
 
+# py's concatenation type errors (merge._string_concat_error / _same_kind_error)
+# are ResolveErrors told apart by their message; any other ResolveError (a
+# cycle, an undefined substitution, an internal error) is not a TypeError. The
+# ConfigErrors a step raises are parse's array root and extract's get_config:
+# only their wrong-type forms count.
+_TYPE_ERROR_MARK = "cannot concatenate "
+
+
+def _is_type_error(err: Exception) -> bool:
+    msg = str(err)
+    if isinstance(err, ResolveError):
+        return msg.startswith(_TYPE_ERROR_MARK)
+    if isinstance(err, ConfigError) and not isinstance(err, NotResolvedError):
+        return msg.startswith("expected ") or "rather than object at file root" in msg
+    return False
+
+
 _GETTER_KEYS = {"path", "expectString", "expectInt", "expectArray", "expectError"}
 
 
@@ -495,6 +515,10 @@ def _validate_error(
         f"{stem}: expected {category} ({_CATEGORY_TYPES[category]}), "
         f"got {type(err).__name__}: {err}"
     )
+    if category == "TypeError":
+        assert _is_type_error(err), (
+            f"{stem}: expected a type error, got {type(err).__name__}: {err}"
+        )
     if "errorContains" in expect:
         assert expect["errorContains"] in str(err), (
             f"{stem}: message {str(err)!r} lacks substring {expect['errorContains']!r}"
