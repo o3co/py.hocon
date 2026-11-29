@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeVar, overload
 
+from ._internal.depth import guard_recursion
 from ._internal.resolver.resolver import (
     Tree,
     contains_placeholders,
@@ -41,7 +42,7 @@ from .coerce import (
     read_duration,
     read_period,
 )
-from .errors import ConfigError, NotResolvedError
+from .errors import ConfigError, NotResolvedError, ResolveError
 from .numeric_array import numeric_object_to_array
 from .render_hocon import render_root
 from .value import HoconArray, HoconObject, HoconScalar, HoconValue, ScalarValueType
@@ -387,7 +388,9 @@ class Config(Mapping[str, Any]):
             return Config(self._root, resolved=True)
 
         resolve_opts = self._effective_resolve_opts(allow_unresolved, use_system_environment)
-        resolved = resolve_tree(tree, resolve_opts)
+        resolved = guard_recursion(
+            lambda: resolve_tree(tree, resolve_opts), _resolve_too_deep("resolve")
+        )
         if not isinstance(resolved, HoconObject):
             raise RuntimeError("resolve: expected object root")
 
@@ -433,7 +436,10 @@ class Config(Mapping[str, Any]):
         src_tree = tree_from_value(source._root)
 
         resolve_opts = self._effective_resolve_opts(allow_unresolved, use_system_environment)
-        resolved = resolve_with_tree(receiver_tree, src_tree, resolve_opts)
+        resolved = guard_recursion(
+            lambda: resolve_with_tree(receiver_tree, src_tree, resolve_opts),
+            _resolve_too_deep("resolve_with"),
+        )
         if not isinstance(resolved, HoconObject):
             raise RuntimeError("resolve_with: expected object root")
 
@@ -746,3 +752,11 @@ def _render_hocon_as_json(v: HoconValue) -> str:
     keys = sorted(v.fields.keys())
     pairs = [f"{json.dumps(k)}:{_render_hocon_as_json(v.fields[k])}" for k in keys]
     return "{" + ",".join(pairs) + "}"
+
+
+def _resolve_too_deep(op: str) -> Callable[[str], Exception]:
+    """The error a resolve raises when the interpreter's stack runs out (a
+    document nested, or a substitution chain read, deeper than it holds):
+    ResolveError, the error ``resolve`` documents, never a bare
+    ``RecursionError`` (see ``_internal.depth``)."""
+    return lambda msg: ResolveError(f"{op}: {msg}", "", 0, 0)
