@@ -56,6 +56,7 @@ __all__ = [
     "freeze",
     "has_path",
     "ignores_fallbacks",
+    "is_inert",
     "is_resolved",
     "stack_ignores_fallbacks",
 ]
@@ -143,12 +144,15 @@ class Scalar:
 
 
 class Lst:
-    """A list. Each item is one value; items are not stacks."""
+    """A list. Each item is one value; items are not stacks. ``built`` is
+    True for a list made while resolving (§10.2 item 9: such a list is inert
+    only when it is resolved), False for one written in the document."""
 
-    __slots__ = ("items",)
+    __slots__ = ("built", "items")
 
-    def __init__(self, items: list[Val]) -> None:
+    def __init__(self, items: list[Val], built: bool = False) -> None:
         self.items = items
+        self.built = built
 
 
 class Slot:
@@ -204,7 +208,7 @@ class Obj:
     everything made while resolving is frozen from the start.
     """
 
-    __slots__ = ("_car", "_carl", "_fields", "_flag", "_res", "_unres", "frozen")
+    __slots__ = ("_car", "_carl", "_fields", "_flag", "_inert", "_res", "_unres", "frozen")
 
     def __init__(
         self, fields: dict[str, Slot] | None = None, flag: bool = False, frozen: bool = True
@@ -216,6 +220,7 @@ class Obj:
         self._car: bool | None = None
         self._unres: list[str] | None = None
         self._carl: list[str] | None = None
+        self._inert: bool | None = None
 
     @property
     def flag(self) -> bool:
@@ -258,6 +263,22 @@ class Obj:
         if self._car is None or not self.frozen:
             self._car = self.flag or next(self.carrying(), None) is not None
         return self._car
+
+    def inert(self) -> bool:
+        """§10.2 item 9: every entry of every field is inert (see
+        :func:`is_inert`). Kept only once frozen: the parser still writes into
+        its objects in place (item 8)."""
+        if self._inert is not None and self.frozen:
+            return self._inert
+        ok = True
+        for k in self.field_keys():
+            s = self.get_field(k)
+            if s is not None and not all(is_inert(e) for e in s.stack):
+                ok = False
+                break
+        if self.frozen:
+            self._inert = ok
+        return ok
 
     def carrying(self) -> Iterator[str]:
         """The keys whose stack carries ignored fallbacks (§5.5). A plain
@@ -510,6 +531,23 @@ def _resolved_tree(root: Obj) -> bool:
     return True
 
 
+def is_inert(v: Val) -> bool:
+    """§10.2 item 9: a value that folding under itself cannot change, because
+    no substitution or concatenation in it can be reached by a look-back
+    through the stack that holds it: a scalar; a list written in the document
+    (its items look back through their own fields); a list built while
+    resolving, when it is resolved (under ``allow_unresolved`` one that keeps
+    an unresolved item is a kept form, kept per copy); an object whose every
+    field holds only inert entries."""
+    if isinstance(v, Scalar):
+        return True
+    if isinstance(v, Lst):
+        return not v.built or is_resolved(v)
+    if isinstance(v, Obj):
+        return v.inert()
+    return False
+
+
 def ignores_fallbacks(v: Val) -> bool:
     """§1.2: a scalar always; a list when it is resolved; an object by its flag;
     a substitution, a concatenation (and anything else) never."""
@@ -560,7 +598,7 @@ def freeze(v: Val) -> None:
                 continue
             x.frozen = True
             x._res = x._car = None  # anything computed while it could still change
-            x._unres = x._carl = None
+            x._unres = x._carl = x._inert = None
             for s in x.fields.values():
                 if type(s.stack) is not list:
                     s.stack = list(s.stack)

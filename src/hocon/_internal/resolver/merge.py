@@ -40,6 +40,7 @@ from .values import (
     Val,
     carries_stack,
     field_resolved,
+    is_inert,
     is_resolved,
     stack_ignores_fallbacks,
 )
@@ -201,7 +202,10 @@ class Overlay(Obj):
             return self._cache[k]
         first: Slot | None = None
         st: Stack = []
-        held: set[int] = set()  # the ids of st's entries (exactly)
+        # §10.2 item 9: every entry folded so far, by identity, and whether a
+        # value kept unresolved was met.
+        seen: dict[int, Val] = {}
+        kept = False
         owned = False
         for layer in self.layers:
             f = layer.get_field(k)
@@ -210,21 +214,18 @@ class Overlay(Obj):
             fs = f.stack
             if first is None:
                 first, st = f, fs
-                held = {id(x) for x in st}
-            elif _folded_already(fs, held):
-                # §10.2 item 9: a layer whose stack holds only entries already
-                # in the fold (two §5.5 wrappers of one object, say) adds
-                # nothing; an entry kept unresolved (§8.2) is never skipped.
+            elif not kept and _folded_already(fs, seen):
+                # §10.2 item 9: a layer whose stack holds only inert entries
+                # already in the fold (the field entries two §5.5 wrappers of
+                # one object share, say) adds nothing.
                 continue
             else:
                 if not owned:
                     st, owned = list(st), True
-                before, n = st, len(st)
                 st = fold_into(st, fs)
-                if st is not before:  # a new merge (F5 / F6 / F7): one or two entries
-                    held = {id(x) for x in st}
-                elif len(st) != n:  # F3 / F4 extended it in place
-                    held.update(map(id, fs))
+            for x in fs:
+                seen[id(x)] = x
+            kept = kept or any(isinstance(x, Unresolved) for x in fs)
             if stack_ignores_fallbacks(st):
                 break
         r = None if first is None else first if not owned else Slot(k, st, first.path, True)
@@ -351,13 +352,13 @@ class Overlay(Obj):
         return iter(self._carl)
 
 
-def _folded_already(st: Stack, held: set[int]) -> bool:
-    """Every entry of ``st`` is in the fold (by identity, ``held``) and none
-    is kept unresolved (§10.2 item 9)."""
+def _folded_already(st: Stack, seen: dict[int, Val]) -> bool:
+    """Every entry of ``st`` is inert and already in the fold, the same
+    instance (§10.2 item 9)."""
     if len(st) == 1:  # the common case, without generators
         x = st[0]
-        return id(x) in held and not isinstance(x, Unresolved)
-    return all(id(x) in held and not isinstance(x, Unresolved) for x in st)
+        return seen.get(id(x)) is x and is_inert(x)
+    return all(seen.get(id(x)) is x and is_inert(x) for x in st)
 
 
 def merge_included(obj: Obj, included: Obj, path: Path) -> None:
@@ -451,7 +452,7 @@ def is_whitespace_string(v: Val) -> bool:
     )
 
 
-def _numeric_obj_to_list(o: Obj) -> Lst | None:
+def _numeric_obj_to_list(o: Obj, built: bool) -> Lst | None:
     """S15.3–S15.5 numeric-key conversion of an object resolved as far as it
     goes: the values of the canonical non-negative integer keys, in key order.
     None when no key is eligible (an empty object included). Under
@@ -472,7 +473,7 @@ def _numeric_obj_to_list(o: Obj) -> Lst | None:
     if not eligible:
         return None
     eligible.sort(key=lambda kv: kv[0])
-    return Lst([v for _, v in eligible])
+    return Lst([v for _, v in eligible], built)
 
 
 def _kind(v: Val) -> str:
@@ -513,7 +514,7 @@ def join(
         if at_parse and not is_resolved(left):
             builder.append(right)
             return
-        converted = _numeric_obj_to_list(left)
+        converted = _numeric_obj_to_list(left, not at_parse)
         if converted is None:
             raise _same_kind_error(left, right, line, col)
         left = converted
@@ -521,7 +522,7 @@ def join(
         if at_parse and not is_resolved(right):
             builder.append(right)
             return
-        converted = _numeric_obj_to_list(right)
+        converted = _numeric_obj_to_list(right, not at_parse)
         if converted is None:
             raise _same_kind_error(left, right, line, col)
         right = converted
@@ -530,7 +531,7 @@ def join(
         builder[-1] = st[0]
         return
     if isinstance(left, Lst) and isinstance(right, Lst):  # rule 2
-        builder[-1] = Lst(left.items + right.items)
+        builder[-1] = Lst(left.items + right.items, built=not at_parse)
         return
     # Rule 3: only unquoted whitespace after a list or an object is dropped,
     # at parse time and when resolving alike (E5; Lightbend 1.4.10). Any other

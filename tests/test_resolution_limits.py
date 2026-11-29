@@ -294,11 +294,12 @@ _REGION = "r = ${?t}\nt = [${?r}, %s]\n"
 @pytest.mark.parametrize(
     ("doc", "lookups", "weight"),
     [
-        # Round 3 (§10.2 item 9): the object entry both copies share is
-        # folded once; the kept ${U} entries are all kept (778 before).
-        (_REGION % "${a6}" + _alias_chain(6), 14, 298),
+        # §10.2 item 9 skips nothing once a kept value is met in a fold, so
+        # the object both copies share is kept per copy, as Lightbend writes
+        # the kept form (xx.hocon#150 b627690; an earlier draft gave 298).
+        (_REGION % "${a6}" + _alias_chain(6), 14, 778),
         (_REGION % "${a6}" + _alias_chain(6, wrap=True), 14, 1018),
-        (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 298),
+        (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 778),
         (_REGION % "${a4} ${a4}" + _alias_chain(4, 'a0 = "s"\na0 = ${U}\n'), 7, 28),
         (_REGION % "${a3}" + _alias_chain(3, "a0 = [1]\na0 = [${U}]\n"), 5, 27),
         # A kept stack walked again entry by entry: objects at its edge merge
@@ -452,3 +453,26 @@ def test_a_kept_concatenation_is_memoized_like_any_result(
     seen = _record_limits(monkeypatch)
     _partial(doc)
     assert (seen[-1]._lookups, seen[-1]._weight) == (lookups, weight)
+
+
+@pytest.mark.parametrize(
+    ("doc", "weight"),
+    [
+        # limit_probes kept_duplicate_object: nothing is skipped once the kept
+        # ${missing} is met, so a: {x: 1}, ${missing}, {x: 1}, ${missing}
+        ("p = ${?q}\nq = ${?p}${a}\nb = ${missing}\nb = {x=1}\na = ${b}\na = ${b}\n", 24),
+        # limit_probes j10_document_list_folded_once: the document list met
+        # twice under a restriction is folded once (§11 J10; Lightbend 17)
+        ("p = ${?q}\nq = ${?p}${a}\na = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\n", 11),
+    ],
+    ids=["kept_duplicate_object", "j10_document_list_folded_once"],
+)
+def test_round3_kept_form_weights(
+    doc: str, weight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xx.hocon#150 limit_probes rows: they load, with this weight charged
+    # while armed (the kept form's written-out weight, §10.3).
+    seen = _record_limits(monkeypatch)
+    _partial(doc)
+    assert seen[-1]._weight == weight
+

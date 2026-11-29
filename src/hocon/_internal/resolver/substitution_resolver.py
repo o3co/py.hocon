@@ -41,6 +41,7 @@ from .values import (
     Unresolved,
     Val,
     has_path,
+    is_inert,
     is_resolved,
     stack_ignores_fallbacks,
 )
@@ -144,7 +145,10 @@ class SubstitutionResolver:
         if slot.synth and len(st) > 1:
             st = self.interned.setdefault(tuple(id(x) for x in st), st)
         merged: Stack | None = None
-        held: set[int] = set()  # the ids of merged's entries (exactly)
+        # §10.2 item 9: every entry folded so far, by identity (a map, so each
+        # step stays O(1)), and whether a value kept unresolved was met.
+        seen: dict[int, Val] = {}
+        kept = False
         owned = False  # merged is a list of this walk's own
         own: Overlay | None = None  # the walk's own merge overlay (§10.2)
         r: Result
@@ -171,19 +175,24 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # W5: a missing entry contributes nothing
                 continue
             rs = _entries(r)
-            if merged is not None:
-                # §10.2 item 9: an entry already in `merged` (the same
-                # instance, e.g. two substitutions of one memoized value)
-                # adds nothing: folding a value under itself changes nothing.
-                # Without this, aliases written twice kept both copies at
-                # every level (2^n entries). An entry kept unresolved (§8.2)
-                # is never skipped: the kept form keeps every entry.
-                rs = [x for x in rs if isinstance(x, Unresolved) or id(x) not in held]
+            r_kept = any(isinstance(x, Unresolved) for x in rs)
+            if merged is not None and not kept and not r_kept:
+                # §10.2 item 9 (normative): an inert entry already folded in
+                # this walk, the same written occurrence under the same memo
+                # key (the memo hands out the same instance, so identity
+                # implements it), adds nothing. Without this, aliases written
+                # twice kept both copies at every level (2^n). A value that is
+                # not inert is folded again: a look-back below it sees that
+                # copy (rv159, rv160). Once a value kept unresolved (§8.2) is
+                # met, nothing is skipped: the kept form keeps every entry.
+                rs = [x for x in rs if not (seen.get(id(x)) is x and is_inert(x))]
                 if not rs:
                     continue
+            for x in rs:
+                seen[id(x)] = x
+            kept = kept or r_kept
             if merged is None:
                 merged, owned = rs, False
-                held = {id(x) for x in merged}
             elif (
                 len(merged) == 1
                 and len(rs) == 1
@@ -195,7 +204,6 @@ class SubstitutionResolver:
                 if merged[0] is not own:
                     own = Overlay([merged[0]])
                     merged, owned = [own], True
-                    held = {id(own)}
                 own.append(rs[0])
             elif (
                 len(merged) > 1
@@ -209,10 +217,8 @@ class SubstitutionResolver:
                 if not owned:
                     merged, owned = list(merged), True
                 merged.extend(rs)
-                held.update(id(x) for x in rs)
             else:
                 merged, owned = fallback(merged, rs, synth=True), False
-                held = {id(x) for x in merged}
         if merged is None:
             return MISSING
         result: Val
@@ -245,7 +251,7 @@ class SubstitutionResolver:
                 r = self._resolve(item, view, None)
                 if not isinstance(r, Missing):  # §7.3: a missing item is dropped
                     items.append(r)
-            return Lst(items)
+            return Lst(items, built=True)
         if isinstance(v, Obj):
             return self._resolve_obj(v, view, restrict)
         if isinstance(v, Subst):
@@ -298,8 +304,11 @@ class SubstitutionResolver:
         # below it (O(n^2) or worse for one reader of an n-level path).
         # Keyed on the slot's own stack, as _value_of reads it when the view
         # does not map the slot (a mapped one is a different walk).
+        # Only a single-entry result is recorded: a multi-entry one is walked
+        # again, because handing a second descent the entries a merged leaf
+        # was built from changes which look-back view applies (rv161, §3.5).
         st = slot.stack
-        if self._stack_of(slot, view) is st:
+        if not isinstance(r, Partial) and self._stack_of(slot, view) is st:
             key = (slot, id(st), view.below(slot.path), rest)
             if self.raw:
                 self.memo.put_raw_stack(key, st, r)
@@ -569,7 +578,7 @@ class SubstitutionResolver:
                 while f"{base}_{i}" in env:
                     items.append(Scalar(env[f"{base}_{i}"], "string", True))
                     i += 1
-                return Lst(items)
+                return Lst(items, built=True)
             return None
         for name in names:
             value = env.get(name)

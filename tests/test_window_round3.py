@@ -506,3 +506,64 @@ def test_overlay_carrying_looks_at_keys_outside_the_widest_layer() -> None:
 
 def test_a_restriction_is_not_a_tuple() -> None:
     assert Rest.of(("a",), 0) != ("a",)
+
+
+# --------------------------------------------------------------- b627690: items 8-10 keep outcomes
+
+_ALIGNMENT_CASES = [
+    # item 9: an object whose field holds a look-back is folded again
+    (
+        "rv159",
+        "c = ${b.x}\nb.x.z = ${?b}\nb.x.z = {}\nb = ${b.x.z}\n",
+        {"b": {"x": {"z": {"x": {}}}}, "c": {"z": {"x": {}}}},
+    ),
+    (
+        "rv160",
+        "z = ${?b.x.y}\na = {x = {y = ${?b.x.y}}}\nb.x.y = {x = ${a}}\nb = ${a}\na = ${a}\n",
+        {"a": {"x": {}}, "b": {"x": {"y": {"x": {"x": {}}}}}, "z": {"x": {"x": {}}}},
+    ),
+    # item 8: no parse-time answer survives a later in-place write
+    (
+        "rv162",
+        "r = ${q.n.p}\nq = ${a}\na = 5\na { n { p = 1 } }\na.n.z = ${c}\nc = 7\n",
+        {"a": {"n": {"p": 1, "z": 7}}, "c": 7, "q": {"n": {"p": 1, "z": 7}}, "r": 1},
+    ),
+    # §11 J10: a document list met twice under a restriction is folded once
+    (
+        "rv163",
+        "d = ${a.x}\nc.y.x = [${?a.x}]\na = ${c.y}\nc = ${?c}\na.x = {y = 1}\n",
+        {"a": {"x": {"y": 1}}, "c": {"y": {"x": [{"y": 1}]}}, "d": {"y": 1}},
+    ),
+    (
+        "rv164",
+        "d = ${a}\nc.y.x = [${?a.x}]\na = ${c.y}\nc = ${?c}\na.x = {y = 1}\n",
+        {"a": {"x": {"y": 1}}, "c": {"y": {"x": []}}, "d": {"x": {"y": 1}}},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "want"), [c[1:] for c in _ALIGNMENT_CASES], ids=[c[0] for c in _ALIGNMENT_CASES]
+)
+def test_items_8_to_10_keep_outcomes(text: str, want: Any) -> None:
+    assert _value(text) == want
+
+
+def test_item_10_walks_a_multi_entry_result_again() -> None:
+    # rv161: recording a multi-entry restricted result turned this error into
+    # a value. (The reference model and py report the cycle through ${b.x};
+    # Lightbend an unresolved ${b.x.y}. The fixture pins only that it errors.)
+    with pytest.raises(ResolveError):
+        _value(
+            "b.x = ${?a.x}\nb.x.y = ${b.x}\nc.x = ${b.x.y}\nc = ${?b.x.y}\n"
+            "b.x.y += ${?c.x.y}\na.x = [[]]\n"
+        )
+
+
+def test_j10_keeps_lightbends_error_category() -> None:
+    # rv165: the unresolved ${m}, as Lightbend; folding both copies of the
+    # document list gave a cycle error.
+    with pytest.raises(ResolveError, match="could not resolve") as e:
+        _value("a = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\nc : ${?c}\nc.y = ${c.y}\n")
+    assert "part of a cycle" not in str(e.value)
+
