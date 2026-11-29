@@ -43,9 +43,8 @@ from .._internal.depth import guard_recursion
 from .._internal.int64 import INT64_MAX, INT64_MIN
 from .._internal.text import strip_bom
 from ..config import Config
-from ..value_factory import from_map
 from . import AdapterError
-from ._tree import common_scalar, object_root
+from ._tree import common_scalar, to_config
 
 __all__ = ["parse", "parse_file"]
 
@@ -89,7 +88,7 @@ def parse(input_text: str, origin_description: str | None = None) -> Config:
     doc = guard_recursion(
         parser.parse_document, lambda msg: AdapterError(f"json5: {msg}")
     )
-    return from_map(object_root(doc, "json5", _scalar), origin_description)
+    return to_config(doc, "json5", _scalar, origin_description)
 
 
 def parse_file(path: str | Path) -> Config:

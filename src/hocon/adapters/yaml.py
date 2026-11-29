@@ -24,11 +24,12 @@ import io
 from pathlib import Path
 from typing import Any
 
+from .._internal.depth import TOO_DEEP
 from .._internal.text import strip_bom
 from ..config import Config
 from ..value_factory import from_map
 from . import AdapterError
-from ._tree import common_scalar, object_root
+from ._tree import common_scalar, to_config
 
 __all__ = ["parse", "parse_file", "from_value"]
 
@@ -54,6 +55,8 @@ def parse(input_text: str, origin_description: str | None = None) -> Config:
         docs = list(_loader().load_all(io.StringIO(strip_bom(input_text))))
     except AdapterError:
         raise
+    except RecursionError:  # the composer recurses per nesting level
+        raise AdapterError(f"yaml: {TOO_DEEP}") from None
     except Exception as e:
         raise AdapterError(f"yaml: {e}") from None
 
@@ -80,7 +83,7 @@ def from_value(doc: Any, origin_description: str | None = None) -> Config:
     # (S3.1), rather than a root-type failure (spec F5.9).
     if doc is None:
         return from_map({}, origin_description)
-    return from_map(object_root(doc, "yaml", _scalar), origin_description)
+    return to_config(doc, "yaml", _scalar, origin_description)
 
 
 def _scalar(v: Any, at: str) -> Any:

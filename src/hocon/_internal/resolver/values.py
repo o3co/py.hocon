@@ -22,13 +22,14 @@ Nothing outside this package sees them.
   concatenation, a stack where nothing contributed).
 
 Identity matters: a :class:`Subst` occurrence, a :class:`Concat` and a
-:class:`Slot` are memoized and marked by instance (§5, §6), so none of them
-defines ``__eq__``.
+:class:`Slot` are memoized by instance (§5), and a document :class:`Subst` is
+marked by instance (§6.1; a created one by :attr:`Subst.marker`), so none of
+them defines ``__eq__``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from typing import Final
 
 from ...value import ScalarValueType
@@ -42,6 +43,7 @@ __all__ = [
     "Partial",
     "Patch",
     "Path",
+    "Rest",
     "Result",
     "Scalar",
     "Slot",
@@ -54,11 +56,74 @@ __all__ = [
     "freeze",
     "has_path",
     "ignores_fallbacks",
+    "is_inert",
     "is_resolved",
     "stack_ignores_fallbacks",
 ]
 
 Path = tuple[str, ...]
+
+
+class Rest:
+    """A restriction (§3.4): the suffix ``path[start:]`` of a lookup's path,
+    sharing the path instead of copying it (§10.2 item 10). Every level of
+    ``${a.k.k.…}`` restricts to a suffix of the one path; copied, the suffixes
+    of an n-level path cost O(n^2) to build and to hash as memo keys.
+
+    It hashes and compares by content, so two lookups of the same suffix
+    written in different places share memo entries as a tuple would. The
+    suffix hashes of a path are computed once, right to left, and shared by
+    every cursor into it (:meth:`of`, :meth:`tail`)."""
+
+    __slots__ = ("_hashes", "_path", "_start")
+
+    def __init__(self, path: Path, start: int, hashes: list[int]) -> None:
+        self._path = path
+        self._start = start
+        self._hashes = hashes
+
+    @staticmethod
+    def of(path: Path, start: int) -> Rest:
+        """``path[start:]``; ``start`` is below ``len(path)``."""
+        hashes = [0] * (len(path) + 1)
+        h = hash(())
+        for i in range(len(path) - 1, -1, -1):
+            h = hash((path[i], h))
+            hashes[i] = h
+        hashes[len(path)] = hash(())
+        return Rest(path, start, hashes)
+
+    @property
+    def head(self) -> str:
+        """The first key."""
+        return self._path[self._start]
+
+    def tail(self) -> Rest:
+        """The suffix after the first key (empty when this has one key)."""
+        return Rest(self._path, self._start + 1, self._hashes)
+
+    def __len__(self) -> int:
+        return len(self._path) - self._start
+
+    def __iter__(self) -> Iterator[str]:
+        p = self._path
+        for i in range(self._start, len(p)):
+            yield p[i]
+
+    def __hash__(self) -> int:
+        return self._hashes[self._start]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Rest):
+            return NotImplemented
+        if self._path is other._path:
+            return self._start == other._start
+        n = len(self)
+        if n != len(other) or hash(self) != hash(other):
+            return False
+        a, b = self._path, other._path
+        i, j = self._start, other._start
+        return all(a[i + d] == b[j + d] for d in range(n))
 
 
 class Scalar:
@@ -79,12 +144,15 @@ class Scalar:
 
 
 class Lst:
-    """A list. Each item is one value; items are not stacks."""
+    """A list. Each item is one value; items are not stacks. ``built`` is
+    True for a list made while resolving (§10.2 item 9: such a list is inert
+    only when it is resolved), False for one written in the document."""
 
-    __slots__ = ("items",)
+    __slots__ = ("built", "items")
 
-    def __init__(self, items: list[Val]) -> None:
+    def __init__(self, items: list[Val], built: bool = False) -> None:
         self.items = items
+        self.built = built
 
 
 class Slot:
@@ -140,7 +208,7 @@ class Obj:
     everything made while resolving is frozen from the start.
     """
 
-    __slots__ = ("_car", "_fields", "_flag", "_res", "_unres", "frozen")
+    __slots__ = ("_car", "_carl", "_fields", "_flag", "_inert", "_res", "_unres", "frozen")
 
     def __init__(
         self, fields: dict[str, Slot] | None = None, flag: bool = False, frozen: bool = True
@@ -151,6 +219,8 @@ class Obj:
         self._res: bool | None = None
         self._car: bool | None = None
         self._unres: list[str] | None = None
+        self._carl: list[str] | None = None
+        self._inert: bool | None = None
 
     @property
     def flag(self) -> bool:
@@ -166,7 +236,13 @@ class Obj:
         return self.fields.get(k)
 
     def field_keys(self) -> list[str]:
+        """The keys in order. The caller must not change the list: a lazy
+        object hands out the one it keeps (§10.2 item 6)."""
         return list(self.fields)
+
+    def nkeys(self) -> int:
+        """The number of keys, without listing them (§10.2 item 7)."""
+        return len(self.fields)
 
     def is_resolved(self) -> bool:
         """§1.2: every field holds one resolved entry."""
@@ -185,15 +261,75 @@ class Obj:
     def carries(self) -> bool:
         """§5.5: flagged, or a child stack carries ignored fallbacks."""
         if self._car is None or not self.frozen:
-            self._car = self.flag or any(carries_stack(s.stack) for s in self.fields.values())
+            self._car = self.flag or next(self.carrying(), None) is not None
         return self._car
+
+    def inert(self) -> bool:
+        """§10.2 item 9: every entry of every field is inert (see
+        :func:`is_inert`). Kept only once frozen: the parser still writes into
+        its objects in place (item 8). Walked without recursion, so a deeply
+        nested value does not reach the interpreter's limit here."""
+        known = self._known_inert()
+        if known is not None:
+            return known
+        # (object, its entries not yet looked at, the nested object waited on)
+        frames: list[tuple[Obj, Iterator[Val], Obj | None]] = [(self, self._entries(), None)]
+        done: dict[int, bool] = {}  # by id: every object it names is held by a frame
+        verdict = True
+        while frames:
+            o, entries, waited = frames.pop()
+            ok = True
+            if waited is not None:
+                ok = done[id(waited)]
+            descend: Obj | None = None
+            if ok:
+                for e in entries:
+                    if isinstance(e, Obj):
+                        sub = e._known_inert()
+                        if sub is None:
+                            sub = done.get(id(e))
+                        if sub is None:
+                            descend = e
+                            break
+                        if not sub:
+                            ok = False
+                            break
+                    elif not is_inert(e):
+                        ok = False
+                        break
+            if descend is not None:
+                frames.append((o, entries, descend))
+                frames.append((descend, descend._entries(), None))
+                continue
+            done[id(o)] = ok
+            if o.frozen:
+                o._inert = ok
+            verdict = ok
+        return verdict
+
+    def _known_inert(self) -> bool | None:
+        return self._inert if self._inert is not None and self.frozen else None
+
+    def _entries(self) -> Iterator[Val]:
+        for k in self.field_keys():
+            s = self.get_field(k)
+            if s is not None:
+                yield from s.stack
+
+    def carrying(self) -> Iterator[str]:
+        """The keys whose stack carries ignored fallbacks (§5.5). A plain
+        object lists them once; an object built while resolving answers
+        without a field map (§10.2 item 7)."""
+        if self._carl is None or not self.frozen:
+            self._carl = [k for k, s in self.fields.items() if carries_stack(s.stack)]
+        return iter(self._carl)
 
 
 class Patch(Obj):
     """§3.4 restricted object: ``base`` with one key replaced (``field``) or
     removed (``field`` is None), without copying the other keys (§10.2)."""
 
-    __slots__ = ("base", "field", "key")
+    __slots__ = ("_keys", "base", "field", "key")
 
     def __init__(self, base: Obj, key: str, field: Slot | None) -> None:
         super().__init__(None, base.flag)
@@ -201,6 +337,7 @@ class Patch(Obj):
         self.base = base
         self.key = key
         self.field = field
+        self._keys: list[str] | None = None
 
     @property
     def fields(self) -> dict[str, Slot]:
@@ -231,7 +368,31 @@ class Patch(Obj):
         return self._res
 
     def field_keys(self) -> list[str]:
-        return list(self.fields)
+        # §10.2 item 6: the base's keys, the removed one left out (once).
+        if self._keys is None:
+            if self.field is None:
+                self._keys = [k for k in self.base.field_keys() if k != self.key]
+            else:
+                self._keys = self.base.field_keys()
+        return self._keys
+
+    def nkeys(self) -> int:
+        # A removed key is one fewer; a replaced key is the same count.
+        removed = self.field is None and self.base.get_field(self.key) is not None
+        return self.base.nkeys() - (1 if removed else 0)
+
+    def carrying(self) -> Iterator[str]:
+        # §10.2 item 7: only the replaced key can differ from the base.
+        for k in self.base.carrying():
+            if k != self.key:
+                yield k
+        if self.field is not None and carries_stack(self.field.stack):
+            yield self.key
+
+    def carries(self) -> bool:
+        if self._car is None:
+            self._car = self.flag or next(self.carrying(), None) is not None
+        return self._car
 
 
 class Subst:
@@ -241,9 +402,19 @@ class Subst:
     ``prefix_len`` is the number of segments the include added, so
     ``path[prefix_len:]`` is the path as written. ``list_suffix`` marks
     ``${X[]}`` (S13c). ``line`` / ``col`` locate it for error messages.
+
+    ``root`` is None for a substitution written in the document (including
+    the relativized copies of §7.1). For one that §5.5 creates, it is the
+    document substitution at the root of the chain of lookups that produced
+    the object it was created in. :attr:`marker` is its cycle-marker identity
+    (§6.1): a document substitution is its own instance; a created one is
+    (its root, its path), the same marker however often §5.5 creates it
+    (§10.1, §11 J8 [o3co]). Marked by instance, a merged-leaf look-back that
+    rebuilds the object every round created a fresh marker every round and
+    recursed without bound (rv150, rv152, rv153).
     """
 
-    __slots__ = ("col", "line", "list_suffix", "optional", "path", "prefix_len")
+    __slots__ = ("col", "line", "list_suffix", "marker", "optional", "path", "prefix_len", "root")
 
     def __init__(
         self,
@@ -253,6 +424,7 @@ class Subst:
         list_suffix: bool = False,
         line: int = 0,
         col: int = 0,
+        root: Subst | None = None,
     ) -> None:
         self.path = path
         self.optional = optional
@@ -260,6 +432,10 @@ class Subst:
         self.list_suffix = list_suffix
         self.line = line
         self.col = col
+        self.root = root
+        # The root outlives the resolve (the tree holds it), so its id is a
+        # stable part of the marker.
+        self.marker: Hashable = id(self) if root is None else (id(root), path)
 
 
 class Concat:
@@ -292,10 +468,12 @@ class Unresolved:
     required substitution, a concatenation holding one, or a merge stack
     holding one. It absorbs the list item it appears in. ``value`` is the
     model value that could not be resolved (None for a merge stack whose
-    unresolved part is nested in an entry). For a concatenation, ``pieces``
-    are its pieces joined as far as they go; a concatenation it is
-    substituted into joins them again, so a type error among known pieces
-    still raises (as in Lightbend, which flattens a partial concatenation).
+    unresolved part is nested in an entry). For a kept concatenation,
+    ``pieces`` are its pieces, not joined, a kept concatenation among them
+    flattened into them; a concatenation it is substituted into flattens it
+    in turn, so its known pieces meet their new neighbours and a type error
+    among them still raises (as in Lightbend, which flattens nested
+    concatenations; §8.2).
     For a merge stack, ``stack`` is every entry an unrestricted walk kept,
     top first: entries stay apart only when one is or holds something
     unresolved, which neither merges nor ends the walk (§3.2; Lightbend's
@@ -389,6 +567,23 @@ def _resolved_tree(root: Obj) -> bool:
     return True
 
 
+def is_inert(v: Val) -> bool:
+    """§10.2 item 9: a value that folding under itself cannot change, because
+    no substitution or concatenation in it can be reached by a look-back
+    through the stack that holds it: a scalar; a list written in the document
+    (its items look back through their own fields); a list built while
+    resolving, when it is resolved (under ``allow_unresolved`` one that keeps
+    an unresolved item is a kept form, kept per copy); an object whose every
+    field holds only inert entries."""
+    if isinstance(v, Scalar):
+        return True
+    if isinstance(v, Lst):
+        return not v.built or is_resolved(v)
+    if isinstance(v, Obj):
+        return v.inert()
+    return False
+
+
 def ignores_fallbacks(v: Val) -> bool:
     """§1.2: a scalar always; a list when it is resolved; an object by its flag;
     a substitution, a concatenation (and anything else) never."""
@@ -416,7 +611,7 @@ def carries_stack(st: Stack) -> bool:
     return stack_ignores_fallbacks(st) or any(isinstance(e, Obj) and e.carries() for e in st)
 
 
-def has_path(v: Val, path: Path) -> bool:
+def has_path(v: Val, path: Iterable[str]) -> bool:
     """§5.3 presence: whether a resolved value has the whole ``path``."""
     for k in path:
         s = v.get_field(k) if isinstance(v, Obj) else None
@@ -428,7 +623,9 @@ def has_path(v: Val, path: Path) -> bool:
 
 def freeze(v: Val) -> None:
     """Mark every object of a finished tree frozen (§10.2). A frozen object's
-    subtree is frozen already, so the walk stops there."""
+    subtree is frozen already, so the walk stops there. A stack the parser
+    wrote on top of in place (a ``deque``, :func:`.merge.write`) becomes a
+    list again: only unfrozen objects hold one."""
     todo: list[Val] = [v]
     while todo:
         x = todo.pop()
@@ -437,8 +634,10 @@ def freeze(v: Val) -> None:
                 continue
             x.frozen = True
             x._res = x._car = None  # anything computed while it could still change
-            x._unres = None
+            x._unres = x._carl = x._inert = None
             for s in x.fields.values():
+                if type(s.stack) is not list:
+                    s.stack = list(s.stack)
                 todo.extend(s.stack)
         elif isinstance(x, Lst):
             todo.extend(x.items)

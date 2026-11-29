@@ -14,22 +14,27 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .._internal.depth import guard_recursion
 from .._internal.text import strip_bom
 from ..config import Config
-from ..value_factory import from_map
 from . import AdapterError
-from ._tree import common_scalar, object_root
+from ._tree import common_scalar, to_config
 
 __all__ = ["parse", "parse_file"]
 
 
 def parse(input_text: str, origin_description: str | None = None) -> Config:
     """Read TOML text."""
+    text = strip_bom(input_text)
     try:
-        doc = tomllib.loads(strip_bom(input_text))
+        # tomllib recurses per nesting level (inline tables, arrays), so the
+        # guard wraps it as well as the conversion (see _internal.depth).
+        doc = guard_recursion(
+            lambda: tomllib.loads(text), lambda msg: AdapterError(f"toml: {msg}")
+        )
     except tomllib.TOMLDecodeError as e:
         raise AdapterError(f"toml: {e}") from None
-    return from_map(object_root(doc, "toml", _scalar), origin_description)
+    return to_config(doc, "toml", _scalar, origin_description)
 
 
 def parse_file(path: str | Path) -> Config:

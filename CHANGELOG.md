@@ -130,9 +130,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     code that catches only `ResolveError` around `resolve()` does not catch
     it. **Workaround**: give the undefined substitution a value, or make it
     optional (`${?U}`);
+  - **BREAKING:** the scalar getters (`get_string`, `get_number`, …) on a
+    Config that is not resolved follow Lightbend's string getter
+    (xx.hocon#150, E12 decision 12): a value that is an object, a list or a
+    kept stack whose top entry is an object raises `ConfigError` (a type
+    error) rather than `NotResolvedError`; any other value kept unresolved
+    raises `NotResolvedError`. A path passes through the top object of a kept
+    stack where that key ignores fallbacks (`b = {y = ${a.y}} ${U}` /
+    `b.y = 1`: `get_int("b.y")` is 1) and raises `NotResolvedError` where it
+    does not; a path below a scalar or a list is a type error. Only the
+    scalar getters follow this: `get`, `[]`, `in`, `get_value`, `get_config`
+    and `has` still treat any path into a value kept unresolved as not
+    resolved, and a resolved Config still reports a path below a scalar as
+    not found;
   - a concatenation with a field that keeps a list over an unresolved entry
     stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
-    "cannot concatenate scalar with array" error).
+    "cannot concatenate scalar with array" error);
+  - **BREAKING:** a concatenation stays unresolved only when one of its
+    pieces is an unresolved substitution, a field kept unresolved or another
+    such concatenation (resolution-model §8.2, round 3,
+    [xx.hocon#150](https://github.com/o3co/xx.hocon/pull/150)). An object or
+    a list that merely holds an unresolved value is joined as usual, so
+    `x = { k = ${missing} }`, `y = ${x} [1, 2, 3]` is now a "cannot
+    concatenate object with array" `ResolveError`, as Lightbend 1.4.10's
+    `WrongType` (dr49; before, `y` stayed unresolved). An object with
+    numeric keys still converts to a list first (`x = { 0 = ${missing} }`,
+    `y = ${x} [1]` stays unresolved). A concatenation that stays unresolved
+    and is used inside another one is flattened into it, as Lightbend
+    flattens nested concatenations: `a = ${missing} [1]`, `b = ${a} { x = 2 }`
+    is the same type error. **Workaround**: give the substitution a value, or
+    do not concatenate an object with a list.
 
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
@@ -162,6 +189,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A look-back that rebuilds an object resolves instead of recursing without
+  bound** (resolution-model §6.1 / §11 J8 [o3co], round 3,
+  [xx.hocon#150](https://github.com/o3co/xx.hocon/pull/150)). A reference
+  that the resolver creates in place of a child of a substituted object is
+  now one cycle marker however often it is created, so `x = ${?d.k}`,
+  `d = {k = ${?d.k} [1]} ${?a}`, `d.k = [${?c}]`, `d = ${?d}` gives
+  `{"d": {"k": []}, "x": []}`, as Lightbend 1.4.10 (before, a `ParseError`
+  from the nesting guard). **BREAKING** on J8's cost
+  ([xx.hocon#149](https://github.com/o3co/xx.hocon/issues/149) tracks
+  Lightbend parity): `p = ${?d.k}`, `d = {k = [1]} ${?p}`,
+  `d.k = ${?zz}`, `d = ${d}` is a cycle error, and with `d = ${?d}` it
+  leaves `p` out, where Lightbend gives `p = [1]`. py 1.14.x gave
+  `{"d": {}}` on both, dropping the values silently. **Workaround**: write
+  the value without reading it back through `d`.
+- **Resolution cost bounds** (resolution-model §10.2 items 6–10, round 3):
+  writing one key N times or adding N keys to one object no longer copies on
+  every write (28,000 writes: 2.8 s → 1.0 s; 16,000 keys: 25 s → 0.7 s);
+  aliases written twice (`t_i = ${t_(i-1)}`, twice per level) of an *inert*
+  value (a scalar, a document list, a resolved list, an object holding only
+  such values) no longer double the work per level (n = 100 never finished;
+  now 0.02 s): an inert entry already folded is skipped, while any other
+  entry, and every entry once a kept value is met, is folded again, so no
+  value changes (resolution-model §10.2 item 9, xx.hocon#150). A chain of
+  aliases of an object holding a substitution, a look-back or a concatenation
+  stays exponential (an accepted cost, xx.hocon#156). One reader of an n-level
+  path looks each level up once (n = 1,600: 29 s → 0.1 s); and overlays and
+  restricted objects answer their key list and "carries ignored fallbacks"
+  without building a field map.
+- **A document list met twice in one fold is folded once** (resolution-model
+  §11 J10 [o3co]). `d = ${a.x}` / `c.y.x = [${?a.x}]` / `a = ${c.y}` /
+  `c = ${?c}` / `a.x = {y = 1}` gives `c.y.x = [{y: 1}]` (Lightbend `[]`);
+  the same with `d = ${a}` gives `[]`, as Lightbend.
+- **`Config` methods raise a typed error, not a bare `RecursionError`, past
+  the interpreter's stack.** `resolve()` and `resolve_with()` raise
+  `ResolveError` (a substitution chain of thousands of links read from its far
+  end, or a receiver or source thousands of levels deep, whose conversion
+  before the resolve was not guarded); `with_fallback`, the getters, `[]`,
+  `in`, `==`, `to_object`, `decode` and `render_hocon` raise `ConfigError`.
+  Each method is guarded as a whole. `parse()` already raised `ParseError`
+  there, and `from_map` `ConfigError`. The format adapters raise
+  `AdapterError` at every depth: the TOML adapter let `tomllib`'s
+  `RecursionError` escape (from about 330 levels of inline tables), the JSONC,
+  TOML and YAML adapters raised `ConfigError` instead of `AdapterError` where
+  only the conversion to a Config overflowed (deeply nested objects, from
+  about 500 levels), and the YAML adapter reported its parser's own
+  "maximum recursion depth" text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text, not a number**, as in Lightbend 1.4.10 (lightbend/config#861)
   — the same as a run that starts with `.`. Lightbend 1.4.9 and earlier, and

@@ -91,8 +91,6 @@ class Limits:
         # B (each instance is weighed once); the value is held so its id stays
         # unique.
         self._weights: dict[int, tuple[int, Val]] = {}
-        # The pieces each unresolved concatenation keeps (see ``kept``).
-        self._kept: dict[int, tuple[Unresolved, list[Val]]] = {}
 
     @property
     def budget(self) -> int:
@@ -131,13 +129,6 @@ class Limits:
         """A concatenation is about to join ``pieces`` (at least one)."""
         if self.armed:
             self._charge(_join_weight(pieces), c)
-
-    def kept(self, u: Unresolved, pieces: list[Val]) -> None:
-        """allow_unresolved: a concatenation was kept unjoined as ``u``
-        because one of its resolved ``pieces`` is unresolved. It is not
-        charged as a join; ``u`` weighs 1 plus the written-out weight of each
-        of these pieces when a lookup returns it."""
-        self._kept[id(u)] = (u, pieces)
 
     def looked_up(self, v: Val, s: Subst) -> None:
         """An unrestricted lookup finished with ``v``."""
@@ -184,19 +175,17 @@ class Limits:
     def _parts(self, v: Val) -> list[Val]:
         """What a value's written-out weight adds to its own: a list's items,
         every entry of an object's slots, what an unresolved value keeps
-        (allow_unresolved: a concatenation its resolved pieces, a merge stack
-        its entries, an unresolved substitution nothing)."""
+        (allow_unresolved: a concatenation each of its pieces, unjoined, a
+        kept concatenation among them flattened into them (§8.2); a merge
+        stack its entries; an unresolved substitution nothing)."""
         if isinstance(v, Lst):
             return v.items
         if isinstance(v, Obj):
             return [x for s in v.fields.values() for x in s.stack]
         if isinstance(v, Unresolved):
-            kept = self._kept.get(id(v))
-            if kept is not None:
-                return kept[1]
             if v.stack is not None:  # a merge stack: every entry it kept
                 return v.stack
-            return v.pieces or []
+            return v.pieces or []  # a concatenation: each piece, not joined
         return []
 
     def _error(self, detail: str, at: Subst | Concat) -> ResolutionLimitError:

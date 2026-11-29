@@ -13,7 +13,7 @@ on its path, each restricted to the next key (§3.3, §3.4).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from typing import Literal
 
 from ...errors import NotResolvedError, ResolveError
@@ -32,6 +32,7 @@ from .values import (
     Partial,
     Patch,
     Path,
+    Rest,
     Result,
     Scalar,
     Slot,
@@ -40,6 +41,7 @@ from .values import (
     Unresolved,
     Val,
     has_path,
+    is_inert,
     is_resolved,
     stack_ignores_fallbacks,
 )
@@ -55,7 +57,7 @@ class _ReEntry(Exception):
     catching frame's own, the break is a self re-entry)."""
 
     def __init__(
-        self, kind: Literal["marker", "empty"], marker: tuple[int, ViewKey] | None = None
+        self, kind: Literal["marker", "empty"], marker: tuple[Hashable, ViewKey] | None = None
     ) -> None:
         super().__init__(kind)
         self.kind = kind
@@ -85,7 +87,7 @@ class SubstitutionResolver:
         # §5.5: one Substituted per (value, substitution), holding both.
         self.substituted: dict[tuple[int, int], tuple[Substituted, Obj]] = {}
         # §6.1: the active (Subst, View) pairs.
-        self.active: set[tuple[int, ViewKey]] = set()
+        self.active: set[tuple[Hashable, ViewKey]] = set()
         # §10.3: the limits after a cycle break. V counts ``documents``, the
         # documents resolved together (default: the root alone).
         self.limits = Limits(
@@ -114,7 +116,7 @@ class SubstitutionResolver:
     # part of _resolve_subst. That keeps the depth a document can reach close
     # to what the parser itself allows.
 
-    def _value_of(self, slot: Slot, view: View, restrict: Path | None) -> Result:
+    def _value_of(self, slot: Slot, view: View, restrict: Rest | None) -> Result:
         """§3.2 ``valueOf(slot, view, restrict)``, with the stack memo of §5.3.
         The caller has checked that the slot is not EMPTY in the view."""
         st = self._stack_of(slot, view)
@@ -143,6 +145,10 @@ class SubstitutionResolver:
         if slot.synth and len(st) > 1:
             st = self.interned.setdefault(tuple(id(x) for x in st), st)
         merged: Stack | None = None
+        # §10.2 item 9: every entry folded so far, by identity (a map, so each
+        # step stays O(1)), and whether a value kept unresolved was met.
+        seen: dict[int, Val] = {}
+        kept = False
         owned = False  # merged is a list of this walk's own
         own: Overlay | None = None  # the walk's own merge overlay (§10.2)
         r: Result
@@ -169,6 +175,23 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # W5: a missing entry contributes nothing
                 continue
             rs = _entries(r)
+            if merged is not None and not kept:
+                # §10.2 item 9 (normative): an inert entry already folded in
+                # this walk, the same written occurrence under the same memo
+                # key (the memo hands out the same instance, so identity
+                # implements it), adds nothing. Without this, aliases written
+                # twice kept both copies at every level (2^n). A value that is
+                # not inert is folded again: a look-back below it sees that
+                # copy (rv159, rv160). Once a value kept unresolved (§8.2) is
+                # met, nothing after it is skipped: the kept form keeps every
+                # entry. (The value kept unresolved is not inert, so it is
+                # never skipped itself.)
+                rs = [x for x in rs if not (seen.get(id(x)) is x and is_inert(x))]
+                if not rs:
+                    continue
+            for x in rs:
+                seen[id(x)] = x
+            kept = kept or any(isinstance(x, Unresolved) for x in rs)
             if merged is None:
                 merged, owned = rs, False
             elif (
@@ -218,7 +241,7 @@ class SubstitutionResolver:
 
     # ---------------------------------------------------------- §3.4 / §3.6 values
 
-    def _resolve(self, v: Val, view: View, restrict: Path | None) -> Result:
+    def _resolve(self, v: Val, view: View, restrict: Rest | None) -> Result:
         if isinstance(v, Scalar):
             return v
         if isinstance(v, Lst):
@@ -229,7 +252,7 @@ class SubstitutionResolver:
                 r = self._resolve(item, view, None)
                 if not isinstance(r, Missing):  # §7.3: a missing item is dropped
                     items.append(r)
-            return Lst(items)
+            return Lst(items, built=True)
         if isinstance(v, Obj):
             return self._resolve_obj(v, view, restrict)
         if isinstance(v, Subst):
@@ -242,7 +265,7 @@ class SubstitutionResolver:
             return v
         raise ResolveError(f"internal: cannot resolve {type(v).__name__}", "", 0, 0)
 
-    def _resolve_obj(self, o: Obj, view: View, restrict: Path | None) -> Obj:
+    def _resolve_obj(self, o: Obj, view: View, restrict: Rest | None) -> Obj:
         if restrict is None:
             # §3.6: every key in order; an EMPTY slot is absent (§4.3), a
             # missing value is omitted.
@@ -256,7 +279,7 @@ class SubstitutionResolver:
             return Obj(out, o.flag)
         # §3.4: only key k changes, as a patch of the original (§10.2). An
         # EMPTY slot stays, so that find reaches it.
-        k, rest = restrict[0], restrict[1:]
+        k, rest = restrict.head, restrict.tail()
         child = o.get_field(k)
         if child is None:
             return o
@@ -274,7 +297,25 @@ class SubstitutionResolver:
         r = self._value_of(child, view, rest)
         if isinstance(r, Missing):
             return Patch(o, k, None)
-        return Patch(o, k, Slot(k, _entries(r), child.path, True))
+        slot = Slot(k, _entries(r), child.path, True)
+        # §10.2 item 10: this slot already holds the value restricted to
+        # `rest`, and find (§3.3) descends into it and asks exactly that next.
+        # Record it where _value_of looks (the second descent's own memo
+        # during J7's), or each step of a deep path re-walks every level
+        # below it (O(n^2) or worse for one reader of an n-level path).
+        # Keyed on the slot's own stack, as _value_of reads it when the view
+        # does not map the slot (a mapped one is a different walk).
+        # Only a single-entry result is recorded: a multi-entry one is walked
+        # again, because handing a second descent the entries a merged leaf
+        # was built from changes which look-back view applies (rv161, §3.5).
+        st = slot.stack
+        if not isinstance(r, Partial) and self._stack_of(slot, view) is st:
+            key = (slot, id(st), view.below(slot.path), rest)
+            if self.raw:
+                self.memo.put_raw_stack(key, st, r)
+            else:
+                self.memo.put_stack(key, st, r)
+        return Patch(o, k, slot)
 
     def _resolve_concat(self, c: Concat, view: View) -> Result:
         """§1.3 with the concatenation memo of §5.2. Pieces resolve
@@ -283,8 +324,8 @@ class SubstitutionResolver:
         hit = self.memo.concat(key)
         if hit is not None:
             return hit
-        resolved: list[Val] = []
-        unresolved: Unresolved | None = None
+        pieces: list[Val] = []
+        kept = False
         for p in c.pieces:
             if isinstance(p, Subst):
                 r = self._resolve_subst(p, view, None)
@@ -293,31 +334,41 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # §1.3: an omitted optional piece
                 continue
             if isinstance(r, Unresolved):
-                # allow_unresolved: the concatenation stays unresolved, but the
-                # other pieces are still resolved, so a cycle in them aborts,
-                # and they are still joined below, so a type error between two
-                # known pieces raises (Lightbend leaves the reference as an
-                # unjoinable piece and joins the rest).
-                unresolved = unresolved or r
-            resolved.append(r)
+                # allow_unresolved (§8.2): a piece kept unresolved (a
+                # substitution, a kept stack or a kept concatenation) keeps
+                # the concatenation. A kept concatenation is flattened into
+                # this one, as Lightbend flattens nested concatenations: its
+                # known pieces meet their new neighbours. The other pieces
+                # are still resolved, so a cycle in them aborts.
+                kept = True
+                if r.pieces is not None:
+                    pieces.extend(r.pieces)
+                    continue
+            pieces.append(r)
         result: Result = MISSING  # every piece omitted
-        if resolved:
-            if unresolved is None:  # §10.3: charged before the join
-                self.limits.joined(resolved, c)
-            joined = consolidate(resolved, at_parse=False, line=c.line, col=c.col)
-            if unresolved is not None:
-                # Kept, not joined: weighed by its pieces when a lookup
-                # returns it (§10.3).
-                kept = Unresolved(c, joined)
-                self.limits.kept(kept, resolved)
-                return kept
-            if len(joined) != 1:
-                if self.allow_unresolved:
-                    # An unresolved object next to a list cannot be joined
-                    # yet. A type mismatch already known still raised above.
-                    return Unresolved(c, joined)
-                raise ResolveError("internal: concatenation did not join", "", c.line, c.col)
-            result = joined[0]
+        if pieces:
+            if kept:
+                # Kept, not joined: it weighs 1 + each piece it keeps, each
+                # resolved piece on its own, when a lookup returns it, and
+                # nothing is charged at a join (§10.3). Adjacent known pieces
+                # are still joined, only to raise a type error among them
+                # (E12); the joined values are dropped.
+                run: list[Val] = []
+                for x in [*pieces, None]:
+                    if x is None or isinstance(x, Unresolved):
+                        if len(run) > 1:
+                            consolidate(run, at_parse=False, line=c.line, col=c.col)
+                        run = []
+                    else:
+                        run.append(x)
+                # Memoized like any other result (§5.2), so a second reader
+                # does not look its pieces up again (§10.3 counts lookups).
+                result = Unresolved(c, pieces)
+            else:
+                self.limits.joined(pieces, c)  # §10.3: charged before the join
+                # No piece is kept unresolved, and at resolve time every pair
+                # of resolved pieces joins or raises (§1.3), so one remains.
+                (result,) = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
         hit = self.memo.concat(key)  # first completed result wins
         if hit is not None:
             return hit
@@ -326,7 +377,7 @@ class SubstitutionResolver:
         return result
 
     @staticmethod
-    def _child(v: Val, key: str, path: Path) -> Slot | None:
+    def _child(v: Val, key: str, parent: Path) -> Slot | None:
         """§3.4 ``child(v, key)``: descend one key of an object, or of the
         object layers on top of a partial stack (§11 J1).
 
@@ -344,7 +395,7 @@ class SubstitutionResolver:
             for i, layer in enumerate(v.stack):
                 if not isinstance(layer, Obj):
                     if isinstance(layer, Unresolved) and i > 0:
-                        raise _KeptValueHides(path)
+                        raise _KeptValueHides((*parent, key))
                     # J1: a resolved non-object ends the objects (so does a
                     # literal list holding an unresolved item, which a
                     # restricted walk leaves a list); a non-object on top is
@@ -358,7 +409,7 @@ class SubstitutionResolver:
                     break
             if st is None:
                 return None
-            return Slot(key, st, path, True)
+            return Slot(key, st, (*parent, key), True)
         return None
 
     # ---------------------------------------------------------- §3.3 lookup
@@ -370,6 +421,7 @@ class SubstitutionResolver:
         if first is None:
             return None, False
         slot = first
+        rests = Rest.of(path, 0)  # each level's restriction, sharing the path
         for j in range(len(path)):
             st = self._stack_of(slot, view)
             if isinstance(st, Empty):
@@ -381,7 +433,8 @@ class SubstitutionResolver:
             if j == len(path) - 1:
                 return slot, False
             # Only the ancestors are resolved, each restricted to the rest.
-            v = self._value_of(slot, view, path[j + 1 :])
+            rests = rests.tail()
+            v = self._value_of(slot, view, rests)
             if not self.raw and _kept_unresolved(v):
                 # §5.3 / J7: a kept stack is judged on the stacks as the
                 # restriction leaves them, so descend again from the root with
@@ -395,7 +448,7 @@ class SubstitutionResolver:
             if isinstance(v, Missing):
                 return None, False
             try:
-                nxt = self._child(v, path[j + 1], (*slot.path, path[j + 1]))
+                nxt = self._child(v, path[j + 1], slot.path)
             except _KeptValueHides as e:
                 raise self._not_resolved(s, path, path[: j + 2], e.path) from None
             if nxt is None:
@@ -405,7 +458,7 @@ class SubstitutionResolver:
 
     # ---------------------------------------------------------- §6 substitutions
 
-    def _resolve_subst(self, s: Subst, view: View, restrict: Path | None) -> Result:
+    def _resolve_subst(self, s: Subst, view: View, restrict: Rest | None) -> Result:
         """§6.1 (with the substitution memo of §5.1) around the lookup of §7.2."""
         hit = self.memo.subst(s)
         if hit is not None:
@@ -427,8 +480,9 @@ class SubstitutionResolver:
             raw_hit = self.memo.raw_subst(raw_key)
             if raw_hit is not None:
                 return raw_hit
-        # §6.1: only document-slot mappings make a marker fresh (§3.5).
-        marker = (id(s), view.slot_key)
+        # §6.1: only document-slot mappings make a marker fresh (§3.5); a
+        # substitution §5.5 created is marked by its root and path (J8).
+        marker = (s.marker, view.slot_key)
         if marker in self.active:
             raise _ReEntry("marker", marker)  # §6.2 (a)
         self.limits.frame_started(s)  # §10.3: a lookup, counted while armed
@@ -525,7 +579,7 @@ class SubstitutionResolver:
                 while f"{base}_{i}" in env:
                     items.append(Scalar(env[f"{base}_{i}"], "string", True))
                     i += 1
-                return Lst(items)
+                return Lst(items, built=True)
             return None
         for name in names:
             value = env.get(name)

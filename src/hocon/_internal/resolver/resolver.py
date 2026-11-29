@@ -20,6 +20,7 @@ from ..parser.ast import AstNode
 from .convert import (
     Placeholder,
     pending_view,
+    probe_scalar,
     same_marks,
     to_hocon,
     tree_from_hocon,
@@ -39,6 +40,7 @@ __all__ = [
     "contains_placeholders",
     "partial_root",
     "pending_view",
+    "probe_scalar",
     "resolve",
     "resolve_tree",
     "resolve_with_tree",

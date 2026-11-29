@@ -25,13 +25,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TypeVar
 
-__all__ = ["MAX_PATH_SEGMENTS", "guard_recursion", "too_deep"]
+__all__ = ["MAX_PATH_SEGMENTS", "TOO_DEEP", "guard_recursion", "too_deep"]
 
 #: Ceiling on the number of path segments one name may map to (F1.2 for env,
 #: S23.x for Properties). Matches rs.hocon's ``MAX_DEPTH``.
 MAX_PATH_SEGMENTS = 64
 
 T = TypeVar("T")
+
+#: What a too-deep value is reported as (see :func:`guard_recursion`).
+TOO_DEEP = (
+    "input is nested too deeply for this interpreter's stack, or "
+    "contains a cycle (raise sys.setrecursionlimit, flatten the "
+    "document, or break the cycle)"
+)
 
 
 def too_deep(segments: int) -> bool:
@@ -57,8 +64,4 @@ def guard_recursion(fn: Callable[[], T], wrap: Callable[[str], Exception]) -> T:
     try:
         return fn()
     except RecursionError:
-        raise wrap(
-            "input is nested too deeply for this interpreter's stack, or "
-            "contains a cycle (raise sys.setrecursionlimit, flatten the "
-            "document, or break the cycle)"
-        ) from None
+        raise wrap(TOO_DEEP) from None

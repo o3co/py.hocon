@@ -15,9 +15,25 @@ from typing import Any
 
 from .._internal.depth import guard_recursion
 from .._internal.int64 import INT64_MAX, INT64_MIN
+from ..config import Config
+from ..value_factory import from_map_unguarded
 from . import AdapterError
 
-__all__ = ["object_root", "convert"]
+__all__ = ["convert", "object_root", "to_config"]
+
+
+def to_config(
+    doc: Any, fmt: str, scalar: Callable[[Any, str], Any], origin_description: str | None
+) -> Config:
+    """``doc`` as a Config: :func:`object_root`, then the coercion of
+    :func:`hocon.from_map`, under one guard. Both recurse per level (the
+    coercion two frames per object level), so a value deeper than the
+    interpreter's stack is an ``AdapterError`` at every depth; from_map's own
+    guard would make it a ``ConfigError`` where only the coercion overflows."""
+    return guard_recursion(
+        lambda: from_map_unguarded(object_root(doc, fmt, scalar), origin_description),
+        lambda msg: AdapterError(f"{fmt}: {msg}"),
+    )
 
 
 def object_root(doc: Any, fmt: str, scalar: Callable[[Any, str], Any]) -> dict[str, Any]:
@@ -27,13 +43,8 @@ def object_root(doc: Any, fmt: str, scalar: Callable[[Any, str], Any]) -> dict[s
         raise AdapterError(
             f"{fmt}: document root is {kind}, but a config root must be an object (spec F0.3)"
         )
-    # `convert` recurses per level and runs before `from_map`'s own guard, so a
-    # tree handed straight to a `from_value` entry point would otherwise leave
-    # as a RecursionError (see _internal.depth).
-    result = guard_recursion(
-        lambda: convert(doc, "", fmt, scalar),
-        lambda msg: AdapterError(f"{fmt}: {msg}"),
-    )
+    # `convert` recurses per level; the caller guards it (to_config).
+    result = convert(doc, "", fmt, scalar)
     assert isinstance(result, dict)
     return result
 

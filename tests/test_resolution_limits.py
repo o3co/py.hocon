@@ -168,12 +168,14 @@ def test_message_carries_the_origin_like_the_cycle_error() -> None:
 
 # limit_probes' allowUnresolved rows (xx.hocon#143): V, lookups and weight as
 # the reference model counts them. An unresolved field keeps every entry of
-# its stack, and a list holding an unresolved item does not end the walk.
+# its stack, and a list holding an unresolved item does not end the walk. The
+# ring_str rows moved in round 3 (xx.hocon#150): a kept concatenation used as
+# a piece is flattened into the enclosing one (§8.2); no outcome changed.
 _UNRESOLVED_ROWS = [
-    ("ring_str_unresolved8", 8, "${?a%}${?a%}x${missing}", 65, 30, 300_634, "loads"),
-    ("ring_str_unresolved10", 10, "${?a%}${?a%}x${missing}", 81, 34, 1_185_360, "limit"),
-    ("ring_str_unresolved12", 12, "${?a%}${?a%}x${missing}", 97, 34, 1_180_456, "limit"),
-    ("ring_str_unresolved16", 16, "${?a%}${?a%}x${missing}", 129, 35, 1_572_775, "limit"),
+    ("ring_str_unresolved8", 8, "${?a%}${?a%}x${missing}", 65, 30, 201_300, "loads"),
+    ("ring_str_unresolved10", 10, "${?a%}${?a%}x${missing}", 81, 35, 1_055_183, "limit"),
+    ("ring_str_unresolved12", 12, "${?a%}${?a%}x${missing}", 97, 35, 1_049_687, "limit"),
+    ("ring_str_unresolved16", 16, "${?a%}${?a%}x${missing}", 129, 36, 1_572_865, "limit"),
     ("ring_arr_unresolved8", 8, "[${?a%}, ${?a%}, ${missing}]", 65, 35, 63_679, "loads"),
     ("ring_arr_unresolved12", 12, "[${?a%}, ${?a%}, ${missing}]", 97, 45, 1_019_403, "limit"),
 ]
@@ -292,6 +294,9 @@ _REGION = "r = ${?t}\nt = [${?r}, %s]\n"
 @pytest.mark.parametrize(
     ("doc", "lookups", "weight"),
     [
+        # §10.2 item 9 skips nothing once a kept value is met in a fold, so
+        # the object both copies share is kept per copy, as Lightbend writes
+        # the kept form (xx.hocon#150 b627690; an earlier draft gave 298).
         (_REGION % "${a6}" + _alias_chain(6), 14, 778),
         (_REGION % "${a6}" + _alias_chain(6, wrap=True), 14, 1018),
         (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 778),
@@ -420,3 +425,68 @@ def test_with_fallback_counts_the_combined_root() -> None:
         recv.with_fallback(hocon.parse(f"big = {ten}")).resolve(use_system_environment=False)
     combined = recv.with_fallback(hocon.parse(f"more = {ten}"))
     assert combined.resolve(use_system_environment=False).to_object()["t"] == [{}]
+
+
+@pytest.mark.parametrize(
+    ("doc", "lookups", "weight"),
+    [
+        (
+            _REGION % "${a}, ${c}"
+            + "c = [${?U}${?U}${U}]\nc = ${?c}\na = ${?b}1\nb = ${?c}\nb = ${?U}\n",
+            9,
+            51,
+        ),
+        (
+            "r = ${?t}\nt = [${?r}, x${b}, ${a}]\nb = ${?b}\n"
+            + "a = ${?a}${?c}${c}x1\nb = ${U}\na = ${a}\n",
+            8,
+            24,
+        ),
+    ],
+)
+def test_a_kept_concatenation_is_memoized_like_any_result(
+    doc: str, lookups: int, weight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # §5.2: a concatenation kept unresolved (§8.2) is memoized, so a second
+    # reader does not look its pieces up again. The counts are the reference
+    # model's (round 3); without the memo py counted 11 and 9 lookups.
+    seen = _record_limits(monkeypatch)
+    _partial(doc)
+    assert (seen[-1]._lookups, seen[-1]._weight) == (lookups, weight)
+
+
+@pytest.mark.parametrize(
+    ("doc", "weight"),
+    [
+        # limit_probes kept_duplicate_object: nothing is skipped once the kept
+        # ${missing} is met, so a: {x: 1}, ${missing}, {x: 1}, ${missing}
+        ("p = ${?q}\nq = ${?p}${a}\nb = ${missing}\nb = {x=1}\na = ${b}\na = ${b}\n", 24),
+        # limit_probes j10_document_list_folded_once: the document list met
+        # twice under a restriction is folded once (§11 J10; Lightbend 17)
+        ("p = ${?q}\nq = ${?p}${a}\na = ${c.y}\nc.y {x : [${m}]}\nc : ${?c}\n", 11),
+        # kept_guard_after_kept_value: once d's walk met the kept 1${b.y.k},
+        # the entries it already folded are kept again (Lightbend: four, 26)
+        ("p = ${?q}\nq = ${?p}${d}\nd = 1${b.y.k}\nd : ${?b} {}\nd = ${d}\n", 26),
+        # kept_guard_overlay_field: the same in an overlay's field fold (37)
+        (
+            "p = ${?q}\nq = ${?p}${b}\nc {x {x = {} {}, y : 1}}\nb = ${?c}\n"
+            "b : {y {}, k {}, x = ${c.k.x}}\nb : {}${?b}\n",
+            37,
+        ),
+    ],
+    ids=[
+        "kept_duplicate_object",
+        "j10_document_list_folded_once",
+        "kept_guard_after_kept_value",
+        "kept_guard_overlay_field",
+    ],
+)
+def test_round3_kept_form_weights(
+    doc: str, weight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xx.hocon#150 limit_probes rows: they load, with this weight charged
+    # while armed (the kept form's written-out weight, §10.3).
+    seen = _record_limits(monkeypatch)
+    _partial(doc)
+    assert seen[-1]._weight == weight
+

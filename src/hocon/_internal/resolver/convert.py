@@ -22,15 +22,17 @@ resolve of the same text gives, as in Lightbend.
 from __future__ import annotations
 
 import weakref
-from typing import cast
+from collections.abc import Sequence
+from typing import Literal, cast
 
 from ...value import HoconArray, HoconObject, HoconScalar, HoconValue
-from .values import Lst, Obj, Path, Scalar, Slot, Val, is_resolved
+from .values import Lst, Obj, Path, Scalar, Slot, Val, is_resolved, stack_ignores_fallbacks
 
 __all__ = [
     "Placeholder",
     "from_hocon",
     "pending_view",
+    "probe_scalar",
     "same_marks",
     "to_hocon",
     "tree_from_hocon",
@@ -160,3 +162,76 @@ def val_contains_placeholders(v: object) -> bool:
     if isinstance(v, HoconArray):
         return any(val_contains_placeholders(x) for x in v.items)
     return False
+
+
+# What a scalar getter meets at a path of an unresolved Config: the scalar,
+# "missing", or the category of the error it raises.
+Probe = (
+    tuple[Literal["value"], HoconScalar]
+    | tuple[Literal["missing", "TypeError", "NotResolved"], None]
+)
+
+
+def probe_scalar(root: HoconObject, segments: Sequence[str]) -> Probe:
+    """The scalar getters' contract on an unresolved Config (xx.hocon
+    fixture-conventions "Getter assertions", E12 decision 12; Lightbend's
+    string getter and its peek through a delayed merge):
+
+    - the value: an object, a list, or a kept stack whose top entry is an
+      object is a TypeError, resolved or not; any other value kept unresolved
+      is NotResolved; a scalar is the value;
+    - on the way there, a path passes through an object; through a kept
+      stack whose top entry is an object only where that key's stack in it
+      ignores fallbacks (NotResolved otherwise); below a scalar or a list it
+      is a TypeError.
+
+    ``root`` is the Config's view with placeholders; a placeholder holds the
+    resolver's own kept form, which the walk continues into."""
+    node: object = root
+    for i, seg in enumerate(segments):
+        if isinstance(node, HoconObject):
+            nxt = node.fields.get(seg)
+            if nxt is None:
+                return ("missing", None)
+            node = nxt
+            continue
+        if isinstance(node, Placeholder):
+            return _probe_kept(_kept_stack(node), segments[i:])
+        return ("TypeError", None)  # below a scalar or a list
+    if isinstance(node, HoconScalar):
+        return ("value", node)
+    if isinstance(node, Placeholder):
+        return _probe_kept(_kept_stack(node), ())
+    return ("TypeError", None)  # an object or a list
+
+
+def _kept_stack(p: Placeholder) -> list[Val]:
+    v = p.value
+    return cast("list[Val]", v) if isinstance(v, list) else [cast("Val", v)]
+
+
+def _probe_kept(st: list[Val], segments: Sequence[str]) -> Probe:
+    """:func:`probe_scalar` from a field whose stack ``st`` holds a kept
+    value, on the resolver's values."""
+    for seg in segments:
+        top = st[0]
+        if not isinstance(top, Obj):
+            if len(st) == 1 and isinstance(top, (Scalar, Lst)):
+                return ("TypeError", None)  # below a scalar or a list
+            return ("NotResolved", None)
+        f = top.get_field(seg)
+        if len(st) > 1:  # the top object of a kept stack: Lightbend's peek
+            if f is None or not stack_ignores_fallbacks(f.stack):
+                return ("NotResolved", None)
+        elif f is None:
+            return ("missing", None)
+        st = f.stack
+    if len(st) > 1:
+        return ("TypeError", None) if isinstance(st[0], Obj) else ("NotResolved", None)
+    x = st[0]
+    if isinstance(x, (Obj, Lst)):
+        return ("TypeError", None)
+    if isinstance(x, Scalar):
+        return ("value", HoconScalar(x.raw, x.value_type))
+    return ("NotResolved", None)
+

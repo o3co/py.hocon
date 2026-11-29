@@ -27,15 +27,15 @@ from __future__ import annotations
 from collections.abc import Hashable
 from typing import Any
 
-from .values import Path, Result, Slot, Stack, Subst, Val
+from .values import Rest, Result, Slot, Stack, Subst, Val
 from .views import View, ViewKey
 
 __all__ = ["Memo", "RawSubstKey", "StackKey"]
 
 # (slot, id(stack), view mappings at or below the slot, restriction)
-StackKey = tuple[Slot, int, ViewKey, Path | None]
+StackKey = tuple[Slot, int, ViewKey, Rest | None]
 # (id(subst), view mappings, restriction)
-RawSubstKey = tuple[int, ViewKey, Path]
+RawSubstKey = tuple[int, ViewKey, Rest]
 
 
 class Memo:

@@ -161,11 +161,13 @@ def test_allow_unresolved_still_aborts_on_a_cycle_after_an_unresolved_piece() ->
         parse("a = ${missing}${a}", resolve_substitutions=False).resolve(**_PARTIAL)
 
 
-def test_allow_unresolved_concatenation_of_an_unresolved_object_stays_unresolved() -> None:
-    cfg = parse("a = {x = ${nope}}\nb = ${a} [1]", resolve_substitutions=False).resolve(**_PARTIAL)
-    assert not cfg.is_resolved()
-    with pytest.raises(NotResolvedError):
-        cfg.get("b")
+def test_allow_unresolved_unresolved_object_next_to_a_list_is_a_type_error() -> None:
+    # §8.2 (round 3, dr49): an object that merely holds an unresolved value
+    # does not keep the concatenation; it is joined, and an object next to a
+    # list is a type error, as in Lightbend 1.4.10 (WrongType).
+    cfg = parse("a = {x = ${nope}}\nb = ${a} [1]", resolve_substitutions=False)
+    with pytest.raises(ResolveError, match="cannot concatenate"):
+        cfg.resolve(**_PARTIAL)
 
 
 def test_allow_unresolved_field_whose_walk_reaches_an_undefined_substitution() -> None:

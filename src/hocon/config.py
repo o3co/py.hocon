@@ -8,16 +8,19 @@ is already idiomatic Python. Deferred-resolution state (``resolve`` /
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeVar, overload
+from typing import Any, ParamSpec, TypeVar, overload
 
+from ._internal.depth import TOO_DEEP
 from ._internal.resolver.resolver import (
     Tree,
     contains_placeholders,
     partial_root,
     pending_view,
+    probe_scalar,
     resolve_tree,
     resolve_with_tree,
     same_marks,
@@ -41,7 +44,7 @@ from .coerce import (
     read_duration,
     read_period,
 )
-from .errors import ConfigError, NotResolvedError
+from .errors import ConfigError, NotResolvedError, ResolveError
 from .numeric_array import numeric_object_to_array
 from .render_hocon import render_root
 from .value import HoconArray, HoconObject, HoconScalar, HoconValue, ScalarValueType
@@ -49,6 +52,45 @@ from .value import HoconArray, HoconObject, HoconScalar, HoconValue, ScalarValue
 __all__ = ["Config", "Period"]
 
 T = TypeVar("T")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _depth_guarded(
+    error: Callable[[str, str], Exception],
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Run the whole method under :func:`~hocon._internal.depth.guard_recursion`:
+    a value deeper than the interpreter's stack, met anywhere in it (converting
+    a receiver or a source, resolving, filtering, exporting), raises
+    ``error(method name, message)``, never a bare ``RecursionError``."""
+
+    def wrap(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+        name = fn.__name__
+
+        # guard_recursion inlined: these wrap hot getters, so no closure per call.
+        @functools.wraps(fn)
+        def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                return fn(*args, **kwargs)
+            except RecursionError:
+                raise error(name, TOO_DEEP) from None
+
+        return run
+
+    return wrap
+
+
+def _resolve_error(op: str, message: str) -> Exception:
+    return ResolveError(f"{op}: {message}", "", 0, 0)
+
+
+def _config_error(op: str, message: str) -> Exception:
+    return ConfigError(f"{op}: {message}", "")
+
+
+# resolve / resolve_with document ResolveError; every other method ConfigError.
+_resolve_guarded = _depth_guarded(_resolve_error)
+_config_guarded = _depth_guarded(_config_error)
 
 
 @dataclass(frozen=True)
@@ -146,6 +188,7 @@ class Config(Mapping[str, Any]):
 
     # ─── Mapping protocol ─────────────────────────────────────────────────────
 
+    @_config_guarded
     def __getitem__(self, path: str) -> Any:
         # dict parity: a non-str key is simply absent (KeyError), it must not
         # leak a TypeError out of the path splitter.
@@ -166,6 +209,7 @@ class Config(Mapping[str, Any]):
     def __len__(self) -> int:
         return len(self._top_level_fields())
 
+    @_config_guarded
     def __contains__(self, path: object) -> bool:
         """Whether ``path`` exists. An unresolved value counts as present; a
         path below an unresolved value cannot be answered yet and raises
@@ -186,6 +230,7 @@ class Config(Mapping[str, Any]):
 
     # ─── accessors ────────────────────────────────────────────────────────────
 
+    @_config_guarded
     def get(self, path: str, default: Any = None) -> Any:
         """Decoded value at ``path``, or ``default`` when the path is absent.
 
@@ -199,6 +244,7 @@ class Config(Mapping[str, Any]):
             return default
         return _hocon_to_py(v)
 
+    @_config_guarded
     def get_value(self, path: str) -> HoconValue | None:
         """Raw HoconValue node at ``path`` for structural introspection, or None
         if absent. Raises NotResolvedError when the node/subtree is unresolved."""
@@ -215,6 +261,7 @@ class Config(Mapping[str, Any]):
             raise NotResolvedError(path)
         return v
 
+    @_config_guarded
     def get_string(self, path: str) -> str:
         v = self._require_scalar(path)
         # S17.6 (HOCON.md L1252): null → any non-null type is an error.
@@ -222,6 +269,7 @@ class Config(Mapping[str, Any]):
             raise ConfigError(f"expected string at {path}, got {v.value_type}", path)
         return v.raw
 
+    @_config_guarded
     def get_number(self, path: str) -> float | int:
         v = self._require_scalar(path)
         coerced = coerce_number(v.raw)
@@ -237,6 +285,7 @@ class Config(Mapping[str, Any]):
         """Convenience: :meth:`get_number` as a ``float``."""
         return float(self.get_number(path))
 
+    @_config_guarded
     def get_boolean(self, path: str) -> bool:
         v = self._require_scalar(path)
         coerced = coerce_boolean(v.raw)
@@ -244,6 +293,7 @@ class Config(Mapping[str, Any]):
             return coerced
         raise ConfigError(f"expected boolean at {path}, got {v.value_type}", path)
 
+    @_config_guarded
     def get_duration(self, path: str, unit: DurationUnit | None = None) -> float:
         """The duration at ``path`` as a number in ``unit`` (default ``"ms"``).
 
@@ -258,6 +308,7 @@ class Config(Mapping[str, Any]):
         v = self._require_scalar(path)
         return _read_unit_scalar(v, path, UNIT_DURATION, lambda raw: read_duration(raw, unit))
 
+    @_config_guarded
     def get_bytes(self, path: str, unit: ByteUnit | None = None) -> float:
         """The byte size at ``path`` in ``unit`` (default ``"B"``); an ``int``
         in bytes, a ``float`` in any other unit.
@@ -274,6 +325,7 @@ class Config(Mapping[str, Any]):
         v = self._require_scalar(path)
         return _read_unit_scalar(v, path, UNIT_BYTE_SIZE, lambda raw: read_bytes(raw, unit))
 
+    @_config_guarded
     def get_period(self, path: str) -> Period:
         """Calendar :class:`Period` at ``path`` (S20.1–S20.4). Accepts
         ``"7d"`` / ``"2w"`` / ``"3m"`` / ``"1y"`` style strings or a bare
@@ -283,6 +335,7 @@ class Config(Mapping[str, Any]):
         v = self._require_scalar(path)
         return Period(*_read_unit_scalar(v, path, UNIT_PERIOD, read_period))
 
+    @_config_guarded
     def get_config(self, path: str) -> Config:
         v = self._lookup_node(path)
         if v is None:
@@ -297,6 +350,7 @@ class Config(Mapping[str, Any]):
         # even when another part of this config is not.
         return Config(v, resolved=True)
 
+    @_config_guarded
     def get_list(self, path: str) -> list[Any]:
         v = self._lookup_node(path)
         if v is None:
@@ -350,6 +404,7 @@ class Config(Mapping[str, Any]):
             cur = cur.fields[seg]
         return True
 
+    @_config_guarded
     def with_fallback(self, fallback: Config | None) -> Config:
         if fallback is None:
             return self
@@ -370,6 +425,7 @@ class Config(Mapping[str, Any]):
             resolve_opts=self._resolve_opts or fallback._resolve_opts,
         )
 
+    @_resolve_guarded
     def resolve(
         self, *, allow_unresolved: bool = False, use_system_environment: bool = True
     ) -> Config:
@@ -410,6 +466,7 @@ class Config(Mapping[str, Any]):
             origin_description=self._origin_description,
         )
 
+    @_resolve_guarded
     def resolve_with(
         self,
         source: Config,
@@ -459,6 +516,7 @@ class Config(Mapping[str, Any]):
             origin_description=self._origin_description,
         )
 
+    @_config_guarded
     def to_object(self) -> Any:
         """The whole config as plain Python data. Raises
         :class:`NotResolvedError` while any substitution is unresolved, rather
@@ -477,6 +535,7 @@ class Config(Mapping[str, Any]):
     @overload
     def decode(self, cls: Any, path: str | None = None) -> Any: ...
 
+    @_config_guarded
     def decode(self, cls: Any, path: str | None = None) -> Any:
         """Decode the whole config — or the value at ``path`` — into ``cls``.
 
@@ -514,6 +573,7 @@ class Config(Mapping[str, Any]):
             raise NotResolvedError(path or "")
         return decode_node(node, cls, path or "")
 
+    @_config_guarded
     def render_hocon(self) -> str:
         """Render this resolved Config as HOCON text (E18).
 
@@ -621,6 +681,19 @@ class Config(Mapping[str, Any]):
         return val_contains_placeholders(cur)
 
     def _require_scalar(self, path: str) -> HoconScalar:
+        if not self._resolved and self._pending is not None:
+            # An unresolved Config: the getter contract of probe_scalar (a
+            # kept stack with an object on top is a TypeError, a path passes
+            # through its top object only where the key ignores fallbacks).
+            kind, found = probe_scalar(self._pending, _split_config_path(path))
+            if kind == "value":
+                assert found is not None
+                return found
+            if kind == "missing":
+                raise ConfigError(f"path not found: {path}", path)
+            if kind == "NotResolved":
+                raise NotResolvedError(path)
+            raise ConfigError(f"expected scalar at {path}", path)
         v = self._lookup_node(path)
         if v is None:
             if not self._resolved and self._subtree_has_placeholders(path):
@@ -746,3 +819,4 @@ def _render_hocon_as_json(v: HoconValue) -> str:
     keys = sorted(v.fields.keys())
     pairs = [f"{json.dumps(k)}:{_render_hocon_as_json(v.fields[k])}" for k in keys]
     return "{" + ",".join(pairs) + "}"
+
