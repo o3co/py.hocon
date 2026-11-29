@@ -8,16 +8,21 @@
 - :func:`join` / :func:`consolidate` (§1.3) join the pieces of a value
   concatenation, at parse time (§1.4) and when a concatenation resolves.
 
-They never mutate their inputs (except :func:`merge_included`, which adds to
-the object being built, and the private lists of :func:`fold_into`), and they
-keep slot identity wherever the spec says a slot is kept.
+They never mutate their inputs, and they keep slot identity wherever the spec
+says a slot is kept. The exceptions are the private lists of :func:`fold_into`
+and the parse-time writes, :func:`write` and :func:`merge_included`: the
+parser owns every object and stack it builds, so it applies ``fallback`` in
+place (§10.2 item 8). A stack it writes on top of is a ``deque`` until
+:func:`.values.freeze` turns it back into a list, once, when the tree is done.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections import deque
 from collections.abc import Iterator
+from typing import cast
 
 from ...errors import ResolveError
 from .values import (
@@ -46,6 +51,7 @@ __all__ = [
     "is_whitespace_string",
     "join",
     "merge_included",
+    "write",
 ]
 
 
@@ -64,8 +70,8 @@ def fallback(
         return top
     if stack_ignores_fallbacks(top):  # F2: everything below is dropped, never evaluated
         return top
-    if len(top) > 1:  # F3
-        return top + existing
+    if len(top) > 1:  # F3 (either may be a parse-time deque, see write)
+        return [*top, *existing]
     t = top[0]
     if len(existing) > 1 or isinstance(existing[0], (Subst, Concat, Unresolved)):  # F4
         return [t, *existing]
@@ -282,11 +288,66 @@ def merge_included(obj: Obj, included: Obj, path: Path) -> None:
     """§2.2 include: each key of the included root, in its order, goes on top
     of the including object's stack for that key; new keys are appended."""
     for k, s in included.fields.items():
-        existing = obj.fields.get(k)
-        if existing is not None:
-            existing.stack = fallback(s.stack, existing.stack, synth=False)
-        else:
-            obj.fields[k] = Slot(k, s.stack, (*path, k))
+        write(obj, k, s.stack, path)
+
+
+def write(obj: Obj, k: str, top: Stack, path: Path) -> None:
+    """§2.2 at parse time: ``stack(k) := fallback(top, stack(k))`` in
+    ``obj``, the object being built at ``path``, without copying (§10.2 item
+    8). The rules are :func:`fallback`'s, and so is the result; they read
+    only the existing stack's top entry and its length.
+
+    - F3 / F4 (and F6 with an unresolved object, F7) put ``top`` on top of
+      the existing stack in place: it becomes a ``deque`` the first time.
+    - F5 merges the new object into the existing one, key by key, through
+      this same function.
+
+    Only what the parser built is written in place: an object that is not
+    the parser's (``frozen``: an included file's tree, a ``.properties``
+    value) is copied once, shallowly, before a write merges into it, and a
+    list stack is never mutated (it may be an included file's). Every other
+    stack and object is the parser's alone: a value goes into one stack, and
+    an object concatenation joined while parsing (§1.4) merges copies with
+    :func:`fallback`, whose pieces are then dropped.
+    """
+    ex = obj.fields.get(k)
+    if ex is None:
+        obj.fields[k] = Slot(k, top, (*path, k))
+        return
+    st = ex.stack
+    if stack_ignores_fallbacks(top):  # F2: everything below is dropped
+        ex.stack = top
+        return
+    if len(top) > 1 or len(st) > 1 or isinstance(st[0], (Subst, Concat, Unresolved)):  # F3 / F4
+        _push_top(ex, top)
+        return
+    t, e = top[0], st[0]
+    if isinstance(t, Obj) and isinstance(e, Obj):  # F5, into e
+        if e.frozen:  # not the parser's: copied once
+            e = Obj(
+                {kk: Slot(kk, s.stack, s.path, s.synth) for kk, s in e.fields.items()},
+                e.flag,
+                frozen=False,
+            )
+            ex.stack = [e]
+        for kk, tf in t.fields.items():
+            write(e, kk, tf.stack, ex.path)
+        return
+    if isinstance(t, Obj) and is_resolved(t):  # F6
+        ex.stack = [_flagged(t)]
+        return
+    _push_top(ex, top)  # F6 with an unresolved object, F7
+
+
+def _push_top(slot: Slot, top: Stack) -> None:
+    """Put ``top`` (top first) on top of ``slot``'s stack, in place."""
+    st = slot.stack
+    if not isinstance(st, deque):
+        # A list may be shared (an included file's stack): copied once into
+        # a deque of the parser's own, which freeze() turns back into a list.
+        slot.stack = cast("Stack", deque(st))
+        st = slot.stack
+    cast("deque[Val]", st).extendleft(reversed(top))
 
 
 # ---------------------------------------------------------------- §1.3 join

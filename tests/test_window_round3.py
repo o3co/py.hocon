@@ -26,7 +26,7 @@ import pytest
 
 import hocon
 from hocon import ParseError, ResolveError
-from hocon._internal.resolver import structure_builder
+from hocon._internal.resolver import merge, structure_builder
 from hocon._internal.resolver.convert import to_hocon
 from hocon._internal.resolver.substituted import Substituted
 from hocon._internal.resolver.substitution_resolver import SubstitutionResolver
@@ -222,8 +222,9 @@ def test_parse_time_writes_copy_nothing(monkeypatch: pytest.MonkeyPatch, text: s
     def no_copy(*_a: object, **_k: object) -> object:
         raise AssertionError("a parse-time write copied a stack or an object")
 
-    monkeypatch.setattr(structure_builder, "fallback", no_copy)
-    monkeypatch.setattr(structure_builder, "_merge_obj", no_copy, raising=False)
+    monkeypatch.setattr(merge, "fallback", no_copy)
+    monkeypatch.setattr(merge, "_merge_obj", no_copy)
+    monkeypatch.setattr(structure_builder, "fallback", no_copy, raising=False)
     _deferred(text)
 
 

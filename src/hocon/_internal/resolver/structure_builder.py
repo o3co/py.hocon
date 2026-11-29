@@ -20,7 +20,7 @@ from ..parser.ast import (
     AstSubst,
 )
 from .include_loader import IncludeLoader
-from .merge import consolidate, fallback, merge_included
+from .merge import consolidate, merge_included, write
 from .values import Concat, Lst, Obj, Path, Scalar, Slot, Subst, Val, is_resolved
 
 __all__ = ["StructureBuilder", "relativize"]
@@ -133,15 +133,10 @@ class StructureBuilder:
 
 def _put(obj: Obj, keys: tuple[str, ...], v: Val, path: Path) -> None:
     """§2.2: ``a.b.c = v`` is ``a = {b: {c: v}}``; a repeated key stacks the
-    new value on top with :func:`fallback`."""
-    k = keys[0]
+    new value on top with ``fallback``, in place (:func:`.merge.write`)."""
     for j in range(len(keys) - 1, 0, -1):
         v = Obj({keys[j]: Slot(keys[j], [v], path + keys[: j + 1])}, frozen=False)
-    existing = obj.fields.get(k)
-    if existing is not None:
-        existing.stack = fallback([v], existing.stack, synth=False)
-    else:
-        obj.fields[k] = Slot(k, [v], (*path, k))
+    write(obj, keys[0], [v], path)
 
 
 def relativize(v: Obj, prefix: Path) -> Obj:

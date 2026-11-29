@@ -446,7 +446,9 @@ def has_path(v: Val, path: Path) -> bool:
 
 def freeze(v: Val) -> None:
     """Mark every object of a finished tree frozen (§10.2). A frozen object's
-    subtree is frozen already, so the walk stops there."""
+    subtree is frozen already, so the walk stops there. A stack the parser
+    wrote on top of in place (a ``deque``, :func:`.merge.write`) becomes a
+    list again: only unfrozen objects hold one."""
     todo: list[Val] = [v]
     while todo:
         x = todo.pop()
@@ -457,6 +459,8 @@ def freeze(v: Val) -> None:
             x._res = x._car = None  # anything computed while it could still change
             x._unres = None
             for s in x.fields.values():
+                if type(s.stack) is not list:
+                    s.stack = list(s.stack)
                 todo.extend(s.stack)
         elif isinstance(x, Lst):
             todo.extend(x.items)
