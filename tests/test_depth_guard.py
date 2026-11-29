@@ -8,11 +8,13 @@ such as key-shape filtering and placeholder stripping): ``parse`` /
 ``ResolveError``, and every other ``Config`` method and ``from_map``
 ``ConfigError``. No recursion limit is raised by the library.
 
-The deep values (5,000 levels) are built through the public API: a resolved
-Config from a ``HoconObject`` tree built iteratively, and the unresolved ones
-with the interpreter's limit raised in a thread with a large stack (a caller
-that raised it, then called again under the default). Each case runs in a
-subprocess with a timeout, so a regression fails instead of crashing the run.
+The deep values are built level by level, never by a call that recurses: a
+resolved Config from a ``HoconObject`` tree (5,000 levels, the public API), and
+unresolved ones (a 3,000-level tree for resolve / resolve_with, a 5,000-level
+kept list for the getters) assembled from the resolver's values, because
+building them through the public API recurses per level and CPython 3.12+
+limits that C recursion separately. Each case runs in a subprocess with a
+timeout, so a regression fails instead of crashing the run.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import hocon
 
 _SETUP = textwrap.dedent(
     """
-    import sys, threading
+    import sys
     from typing import Any
     import hocon
     from hocon import HoconArray, HoconObject, HoconScalar, Config
@@ -77,25 +79,41 @@ _SETUP = textwrap.dedent(
     SHALLOW = hocon.parse("s = 1", env={})
     SHALLOW_UNRES = hocon.parse("z = ${?u}", env={}, resolve_substitutions=False)
 
-    built = {}
+    # The unresolved values are assembled level by level. Building them
+    # through the public API would itself recurse per level, and CPython
+    # 3.12+ limits that C recursion separately from the recursion limit, so no
+    # raised limit or thread stack gets past it on every platform.
+    from hocon._internal.resolver.convert import Placeholder
+    from hocon._internal.resolver.types import ResolveOptions
+    from hocon._internal.resolver.values import Obj, Slot, Subst
 
-    def build():
-        # Built the way a caller that raised the limit would: deeper than the
-        # default stack holds.
-        built["unres"] = SHALLOW_UNRES.with_fallback(DEEP)
-        text = "k = " + "[" * N + "${U}" + "]" * N
-        built["pending"] = hocon.parse(
-            text, env={}, resolve_substitutions=False
-        ).resolve(allow_unresolved=True, use_system_environment=False)
+    def deep_unresolved(n=3000):
+        # k.k.(n levels).z = ${?u}: the resolver recurses once per level
+        v = Obj({"z": Slot("z", [Subst(("u",), True)], ("k",) * n + ("z",))})
+        for i in range(n, 0, -1):
+            v = Obj({"k": Slot("k", [v], ("k",) * i)})
+        return Config(
+            HoconObject({}),
+            resolved=False,
+            res_obj_root=v,
+            resolve_opts=ResolveOptions(),
+            pending=HoconObject({"k": Placeholder(None)}),
+        )
 
-    limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(10 * N + 1000)
-    threading.stack_size(1 << 28)
-    t = threading.Thread(target=build)
-    t.start()
-    t.join()
-    sys.setrecursionlimit(limit)  # every call below runs under the default
-    UNRES, PENDING = built["unres"], built["pending"]
+    def deep_pending():
+        # k = [[ … [${U}] … ]] kept unresolved: the placeholder check walks it
+        v = Placeholder(None)
+        for _ in range(N):
+            v = HoconArray([v])
+        return Config(
+            HoconObject({}),
+            resolved=False,
+            res_obj_root=SHALLOW_UNRES._res_obj_root,
+            resolve_opts=ResolveOptions(),
+            pending=HoconObject({"k": v}),
+        )
+
+    UNRES, PENDING = deep_unresolved(), deep_pending()
     assert not UNRES.is_resolved() and not PENDING.is_resolved()
     """
 )
