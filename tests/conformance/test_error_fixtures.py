@@ -90,13 +90,7 @@ _IMPL_OVERRIDE_ERRORS = (
 # triage; an entry whose fixture is not on disk has no effect. None are open:
 # the #67 window's resolution layer (xx.hocon docs/resolution-model.md) closed
 # io19 (#115) and rq01–rq16 / rq29 / rq40 (#123).
-_XX167 = "xx.hocon#167: pending py alignment"
-_KNOWN_GAPS: dict[str, str] = {
-    # xx.hocon#167 (C2 consolidation), merged on xx main before py's alignment
-    "resolution-model/rv117-rv-restricted-dm": _XX167,
-    "resolution-model/rv118-rv-restricted-dm2": _XX167,
-    "resolution-model/rv169-peek-not-found-kept-per-view": _XX167,
-}
+_KNOWN_GAPS: dict[str, str] = {}
 
 # On-disk error-fixture census at the time of writing (guard floor):
 #   13 legacy -expected-error.json  (cycle, test13, st-err01–11)

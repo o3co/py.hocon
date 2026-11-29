@@ -553,16 +553,8 @@ _KNOWN_GAPS: dict[str, str] = {}
 # mismatch the validators report: an XPASS fails the run, and so does a step
 # that raised anything but a HOCON error (a crash, a harness wiring error),
 # which test_scenario re-raises as itself before validating.
-_XX167 = "xx.hocon#167: pending py alignment"
-_PENDING_ALIGNMENT: dict[str, str] = {
-    "dr54-kept-stack-carries-reference-kept": _XX167,
-    "dr55-kept-object-stack-next-to-list-not-resolved": _XX167,
-    "dr56-shadow-skip-over-kept-stack": _XX167,
-    "dr57-alias-reaching-empty-kept-unresolved": _XX167,
-    "dr58-kept-object-stack-after-list-whitespace": _XX167,
-    "dr60-object-after-kept-object-stack-stays-pending": _XX167,
-    "dr61-object-after-kept-object-stack-then-string-kept": _XX167,
-}
+# None are open: the xx.hocon#167 alignment closed dr54-dr58, dr60 and dr61.
+_PENDING_ALIGNMENT: dict[str, str] = {}
 
 
 class _PendingMismatch(AssertionError):

@@ -19,7 +19,7 @@ from typing import Literal
 from ...errors import NotResolvedError, ResolveError
 from .limits import Limits
 from .memo import Memo, RawSubstKey
-from .merge import Overlay, consolidate, fallback, fold_entries
+from .merge import Overlay, consolidate, fallback, fold_entries, is_whitespace_string
 from .substituted import Substituted
 from .types import ResolveOptions
 from .utils import path_to_key
@@ -43,7 +43,9 @@ from .values import (
     has_path,
     is_inert,
     is_resolved,
+    stack_carries,
     stack_ignores_fallbacks,
+    stack_keeps,
 )
 from .views import ROOT_VIEW, Empty, Substitute, Substitutes, View, ViewKey
 
@@ -62,6 +64,11 @@ class _ReEntry(Exception):
         super().__init__(kind)
         self.kind = kind
         self.marker = marker
+
+
+class _PeekGaveUp(Exception):  # noqa: N818 (internal signal, not an error)
+    """Raised by ``_child`` when Lightbend's peek gives up on the key (§11
+    J1): the key is not found, and the path stays not found in that view."""
 
 
 class _KeptValueHides(Exception):  # noqa: N818 (internal signal, not an error)
@@ -166,7 +173,7 @@ class SubstitutionResolver:
                     r = self._resolve_subst(e, inner, restrict)
                 else:
                     r = self._resolve_concat(e, inner)
-            elif merged is not None and _shadowed(merged, e):  # W2 shadow skip
+            elif merged is not None and _shadowed(merged, e, kept):  # W2 shadow skip
                 continue
             elif isinstance(e, Obj):  # W4 forward
                 r = self._resolve_obj(e, view, restrict)
@@ -277,9 +284,28 @@ class SubstitutionResolver:
                 if not isinstance(r, Missing):
                     out[k] = Slot(k, _entries(r), s.path)
             return Obj(out, o.flag)
+        k = restrict.head
+        return self._drop_empty(self._resolve_obj_restricted(o, view, k, restrict.tail()), view, k)
+
+    def _drop_empty(self, res: Obj, view: View, k: str) -> Obj:
+        """§4.3: in a restricted result, a key other than the restriction's
+        own that the view maps to EMPTY is absent, as in an unrestricted one
+        (Lightbend's replaceWithinCurrentParent(old, null) removes it). Only
+        the view's EMPTY mappings are looked at, never the object's keys
+        (§10.2): a key goes when the result's field for the mapping's last
+        segment is the very slot the view maps."""
+        for p, sub in view.empties():
+            key = p[-1]
+            if key == k:
+                continue
+            f = res.get_field(key)
+            if f is not None and view.substitute_of(f) is sub:
+                res = Patch(res, key, None)
+        return res
+
+    def _resolve_obj_restricted(self, o: Obj, view: View, k: str, rest: Rest) -> Obj:
         # §3.4: only key k changes, as a patch of the original (§10.2). An
         # EMPTY slot stays, so that find reaches it.
-        k, rest = restrict.head, restrict.tail()
         child = o.get_field(k)
         if child is None:
             return o
@@ -290,7 +316,14 @@ class SubstitutionResolver:
             # The leaf stays raw. If the view maps it, it carries the mapped
             # stack but is still the same slot (its origin; a merged leaf stays
             # a merged leaf, §10.1), so a merge sees the look-back and a
-            # further look-back advances it.
+            # further look-back advances it. Slots below it that the view maps
+            # carry their mapped stacks too, as in Lightbend's replaced tree,
+            # so the raw leaf resolves later as the look-back saw it (#158).
+            below = view.paths_below(child.path)
+            if below:
+                bound = self._bind(st, view, below, len(child.path))
+                if bound is not st:
+                    return Patch(o, k, Slot(k, bound, child.path, child.synth, child.origin))
             if st is child.stack:
                 return o
             return Patch(o, k, Slot(k, st, child.path, child.synth, child.origin))
@@ -316,6 +349,37 @@ class SubstitutionResolver:
             else:
                 self.memo.put_stack(key, st, r)
         return Patch(o, k, slot)
+
+    def _bind(self, st: Stack, view: View, paths: list[Path], depth: int) -> Stack:
+        """§3.4: the stack of a raw restricted leaf with each slot below it
+        that the view maps (``paths``) replaced, inside a patch, by an alias
+        of that slot carrying the mapped stack. An EMPTY mapping is left as it
+        is, for find (§4.3). The same stack when nothing is mapped. Only the
+        mapped paths' next segments are looked at (§10.2)."""
+        out = [self._bind_obj(e, view, paths, depth) if isinstance(e, Obj) else e for e in st]
+        return st if all(a is b for a, b in zip(out, st, strict=True)) else out
+
+    def _bind_obj(self, o: Obj, view: View, paths: list[Path], depth: int) -> Obj:
+        r = o
+        for key in dict.fromkeys(p[depth] for p in paths if len(p) > depth):
+            g = o.get_field(key)
+            if g is None:
+                continue
+            n = len(g.path)
+            if not any(p[:n] == g.path for p in paths):
+                continue
+            mapped = view.get(g)
+            if mapped is None:
+                nst = g.stack
+            elif isinstance(mapped, Empty):
+                continue
+            else:
+                nst = mapped
+            if any(len(p) > n and p[:n] == g.path for p in paths):
+                nst = self._bind(nst, view, paths, n)
+            if nst is not g.stack:
+                r = Patch(r, key, Slot(key, nst, g.path, g.synth, g.origin))
+        return r
 
     def _resolve_concat(self, c: Concat, view: View) -> Result:
         """§1.3 with the concatenation memo of §5.2. Pieces resolve
@@ -350,17 +414,9 @@ class SubstitutionResolver:
             if kept:
                 # Kept, not joined: it weighs 1 + each piece it keeps, each
                 # resolved piece on its own, when a lookup returns it, and
-                # nothing is charged at a join (§10.3). Adjacent known pieces
-                # are still joined, only to raise a type error among them
-                # (E12); the joined values are dropped.
-                run: list[Val] = []
-                for x in [*pieces, None]:
-                    if x is None or isinstance(x, Unresolved):
-                        if len(run) > 1:
-                            consolidate(run, at_parse=False, line=c.line, col=c.col)
-                        run = []
-                    else:
-                        run.append(x)
+                # nothing is charged at a join (§10.3). The joins Lightbend
+                # still makes are checked, left to right.
+                self._check_kept_joins(pieces, c)
                 # Memoized like any other result (§5.2), so a second reader
                 # does not look its pieces up again (§10.3 counts lookups).
                 result = Unresolved(c, pieces)
@@ -375,6 +431,57 @@ class SubstitutionResolver:
         if not isinstance(result, Missing):  # MISSING is not stored
             self.memo.put_concat(key, c, result)
         return result
+
+    def _check_kept_joins(self, pieces: list[Val], c: Concat) -> None:
+        """§8.2: the joins of a kept concatenation's pieces that Lightbend
+        still makes, left to right as §1.3 joins them; the joined values are
+        dropped (not kept, not charged, §10.3).
+
+        - Adjacent joinable pieces are joined: a type error among them is
+          raised (E12).
+        - A kept stack with an object on top that does not carry ignored
+          fallbacks (Lightbend's ConfigDelayedMergeObject, which its
+          reference substitutes) joins like an object that stays pending: an
+          object after it merges into it, the whitespace after it is
+          dropped, and next to a list it is NotResolved (Lightbend converts
+          an object next to a list, and an unresolved merge has no keys)."""
+        # A run of known pieces is joined with consolidate (left to right,
+        # objects merged into one flat overlay, §10.2) when the next kept
+        # piece needs its value, and at the end: the same joins in the same
+        # order as joining one piece at a time.
+        run: list[Val] = []
+        last: Val | None = None  # the last kept piece, while run is empty
+        pending = False  # it is such a pending merge
+        for x in pieces:
+            if isinstance(x, Unresolved):
+                prev = self._join_run(run, c)[-1] if run else last
+                xp = _pending_object(x)
+                if xp and isinstance(prev, Lst):
+                    raise self._pending_next_to_list(c)
+                run, last, pending = [], x, xp
+                continue
+            if pending:
+                if isinstance(x, Lst):
+                    raise self._pending_next_to_list(c)
+                if isinstance(x, Obj) or is_whitespace_string(x):
+                    continue
+            run.append(x)
+            pending = False
+        if run:
+            self._join_run(run, c)
+
+    @staticmethod
+    def _join_run(run: list[Val], c: Concat) -> list[Val]:
+        return consolidate(run, at_parse=False, line=c.line, col=c.col)
+
+    def _pending_next_to_list(self, c: Concat) -> NotResolvedError:
+        at = path_to_key(c.fpath)
+        origin = f"{self.opts.origin_description}: " if self.opts.origin_description else ""
+        return NotResolvedError(
+            at,
+            f"{origin}concatenation in {at} at line {c.line}: an unresolved merge with an "
+            "object on top is next to a list (allow_unresolved)",
+        )
 
     @staticmethod
     def _child(v: Val, key: str, parent: Path) -> Slot | None:
@@ -399,7 +506,15 @@ class SubstitutionResolver:
                     # J1: a resolved non-object ends the objects (so does a
                     # literal list holding an unresolved item, which a
                     # restricted walk leaves a list); a non-object on top is
-                    # not an object (§3.3).
+                    # not an object (§3.3). When the key's stack collected so
+                    # far holds a non-object entry and does not ignore
+                    # fallbacks, Lightbend's peek gives up: not found (§11 J1).
+                    if (
+                        st is not None
+                        and not stack_ignores_fallbacks(st)
+                        and not all(isinstance(x, Obj) for x in st)
+                    ):
+                        raise _PeekGaveUp
                     break
                 s = layer.get_field(key)
                 if s is None:
@@ -416,10 +531,26 @@ class SubstitutionResolver:
 
     def _find(self, path: Path, view: View, s: Subst) -> tuple[Slot | None, bool]:
         """``find(path, view)``: the leaf slot, or None. The flag is True when
-        the walk reached an EMPTY slot that counts as a re-entry (§4.4)."""
+        the walk reached an EMPTY slot that counts as a re-entry (§4.4).
+
+        §11 J1: a path that Lightbend's peek gave up on stays not found in
+        that view (Lightbend's MemoKey(root, path)): keyed by (path, view,
+        inside J7's second descent or not), never a value, journalled with
+        the other memos (§5.3, §5.4)."""
+        key = (path, view.key, self.raw > 0)
+        if self.memo.not_found(key):
+            return None, False
+        slot, reached_empty, gave_up = self._descend(path, view, s)
+        if slot is None and gave_up:
+            self.memo.put_not_found(key)
+        return slot, reached_empty
+
+    def _descend(self, path: Path, view: View, s: Subst) -> tuple[Slot | None, bool, bool]:
+        """The walk of ``_find``; the last flag is True when the peek gave up
+        (§11 J1)."""
         first = self.root.get_field(path[0])
         if first is None:
-            return None, False
+            return None, False, False
         slot = first
         rests = Rest.of(path, 0)  # each level's restriction, sharing the path
         for j in range(len(path)):
@@ -428,10 +559,15 @@ class SubstitutionResolver:
                 # §4.4 own-path exception: the slot's own reference, written in
                 # the bottom entry, is simply not found.
                 if s.path == slot.path and id(s) in st.owned:
-                    return None, False
-                return None, True
+                    return None, False, False
+                # §4.4 / §8.2 (§11 J5): under allow_unresolved a lookup that
+                # finds nothing here is the undefined case §8.2 keeps (a
+                # required substitution stays itself), not a re-entry.
+                if self.allow_unresolved:
+                    return None, False, False
+                return None, True, False
             if j == len(path) - 1:
-                return slot, False
+                break
             # Only the ancestors are resolved, each restricted to the rest.
             rests = rests.tail()
             v = self._value_of(slot, view, rests)
@@ -440,21 +576,25 @@ class SubstitutionResolver:
                 # restriction leaves them, so descend again from the root with
                 # no full result answering at any level (what was resolved
                 # first must not matter).
+                # It calls the descent itself, not _find: no not-found from
+                # outside the second descent answers there (§5.3).
                 self.raw += 1
                 try:
-                    return self._find(path, view, s)
+                    return self._descend(path, view, s)
                 finally:
                     self.raw -= 1
             if isinstance(v, Missing):
-                return None, False
+                return None, False, False
             try:
                 nxt = self._child(v, path[j + 1], slot.path)
             except _KeptValueHides as e:
                 raise self._not_resolved(s, path, path[: j + 2], e.path) from None
+            except _PeekGaveUp:
+                return None, False, True
             if nxt is None:
-                return None, False
+                return None, False, False
             slot = nxt
-        return slot, False
+        return slot, False, False
 
     # ---------------------------------------------------------- §6 substitutions
 
@@ -512,6 +652,11 @@ class SubstitutionResolver:
                 # means present: a found leaf that is MISSING never falls back
                 # to the original path or the environment (#123).
                 r = self._value_of(slot, view, restrict)
+                if self.allow_unresolved and _kept_carrying(r):
+                    # §8.2 (Lightbend ConfigReference.java:113-118): a kept
+                    # stack that carries ignored fallbacks (§5.5) is not
+                    # substituted: the substitution stays itself.
+                    r = Unresolved(s)
                 if isinstance(r, Obj):
                     r = self._substituted(r, s)
                 if isinstance(r, Missing) and not s.optional:
@@ -665,19 +810,54 @@ def _kept_unresolved(v: Result) -> bool:
     )
 
 
-def _shadowed(merged: Stack, e: Val) -> bool:
-    """§3.2 W2: ``e`` is a non-empty object every key of which is already in
-    the single object ``merged`` with a stack that ignores fallbacks."""
-    if len(merged) != 1 or not isinstance(merged[0], Obj):
+def _kept_carrying(r: Result) -> bool:
+    """§8.2: a kept stack (a multi-entry result with an entry kept
+    unresolved) that carries ignored fallbacks (§5.5). An unrestricted
+    multi-entry result is kept apart only when an entry is or holds a value
+    kept unresolved (``Unresolved.stack``). Both answers are kept on the
+    result, which every reference to it meets again."""
+    if isinstance(r, (Unresolved, Partial)):
+        return stack_keeps(r) and stack_carries(r)
+    return False
+
+
+def _pending_object(x: Unresolved) -> bool:
+    """§8.2: a kept stack with an object on top that does not carry ignored
+    fallbacks (Lightbend's ConfigDelayedMergeObject that its reference
+    substitutes)."""
+    st = x.stack
+    # Any multi-entry value kept unresolved, also one whose entries only hold
+    # an unresolved value (the model's Partial; not only a kept stack).
+    return st is not None and len(st) > 1 and isinstance(st[0], Obj) and not stack_carries(x)
+
+
+def _peek_ignores(st: Stack, k: str) -> bool:
+    """§3.2 W2: key ``k`` of the merged value ``st`` (top first) ignores
+    fallbacks: walking the entries from the top, an object entry has ``k``
+    with a stack that ignores fallbacks before an entry that is not an
+    object is reached (on a kept stack, Lightbend's peek)."""
+    for layer in st:
+        if not isinstance(layer, Obj):
+            return False
+        f = layer.get_field(k)
+        if f is not None and stack_ignores_fallbacks(f.stack):
+            return True
+    return False
+
+
+def _shadowed(merged: Stack, e: Val, kept: bool) -> bool:
+    """§3.2 W2: ``e`` is a non-empty object every key of which ``merged``
+    already has with a stack that ignores fallbacks. ``merged`` is a single
+    object, or a kept stack (§8.2) with an object on top, whose keys are
+    judged by the peek (Lightbend's ConfigDelayedMerge shadow check, which a
+    ConfigDelayedMergeObject passes, allKeysShadowed peeking each key).
+    ``kept`` is the walk's own flag: an entry kept unresolved was folded,
+    which is what makes ``merged`` a kept stack (no scan, §10.2)."""
+    if not isinstance(merged[0], Obj) or not isinstance(e, Obj):
         return False
-    if not isinstance(e, Obj):
+    if len(merged) > 1 and not kept:
         return False
     fields = e.fields  # e is a document entry: a plain object, never copied
     if not fields:
         return False
-    top = merged[0]
-    for k in fields:
-        s = top.get_field(k)
-        if s is None or not stack_ignores_fallbacks(s.stack):
-            return False
-    return True
+    return all(_peek_ignores(merged, k) for k in fields)

@@ -300,7 +300,9 @@ _REGION = "r = ${?t}\nt = [${?r}, %s]\n"
         (_REGION % "${a6}" + _alias_chain(6), 14, 778),
         (_REGION % "${a6}" + _alias_chain(6, wrap=True), 14, 1018),
         (_REGION % "${a6}" + _alias_chain(6, "a0 = {z = 0}\na0 = ${U}\n"), 14, 778),
-        (_REGION % "${a4} ${a4}" + _alias_chain(4, 'a0 = "s"\na0 = ${U}\n'), 7, 28),
+        # This row and the last two are the reference model's counts after
+        # xx.hocon#167 (they were 7 / 28, 2 / 18 and 2 / 22).
+        (_REGION % "${a4} ${a4}" + _alias_chain(4, 'a0 = "s"\na0 = ${U}\n'), 11, 108),
         (_REGION % "${a3}" + _alias_chain(3, "a0 = [1]\na0 = [${U}]\n"), 5, 27),
         # A kept stack walked again entry by entry: objects at its edge merge
         # (F5), and the entries in it are resolved again (§5.5).
@@ -314,14 +316,14 @@ _REGION = "r = ${?t}\nt = [${?r}, %s]\n"
             + "p.b.x = {w = 1}\np.b.x = ${a}\n"
             + _REGION % "${p.b}",
             2,
-            18,
+            14,
         ),
         (
             "a0 = ${U}\na0 = {k = 5}\na0 = {k = {y = 1}}\n"
             + "p.a1 = ${a0}\np.a1 = {w = 2}\nq = ${p}\n"
             + _REGION % "${q.a1}",
             2,
-            22,
+            9,
         ),
     ],
 )
@@ -473,12 +475,21 @@ def test_a_kept_concatenation_is_memoized_like_any_result(
             "b : {y {}, k {}, x = ${c.k.x}}\nb : {}${?b}\n",
             37,
         ),
+        # kept_reference_carries (xx.hocon#167, §8.2): b's kept stack carries
+        # ignored fallbacks, so a = ${b} stays the reference (Lightbend: 5;
+        # 20 if it were substituted)
+        ("p = ${?q}\nq = ${?p}${a}\nb = [[]]\nb = ${missing}\nb = {x=1}\na = ${b}\n", 5),
+        # kept_shadow_skip (xx.hocon#167, §3.2 W2): a.x = 2 is shadowed by the
+        # kept stack's top object and skipped (Lightbend: 24; 28 if kept)
+        ("p = ${?q}\nq = ${?p}${a}\nb = ${z}\nb = {x=1}\na.x = 2\na = ${b}\na = ${b}\n", 24),
     ],
     ids=[
         "kept_duplicate_object",
         "j10_document_list_folded_once",
         "kept_guard_after_kept_value",
         "kept_guard_overlay_field",
+        "kept_reference_carries",
+        "kept_shadow_skip",
     ],
 )
 def test_round3_kept_form_weights(

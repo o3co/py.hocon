@@ -82,7 +82,9 @@ class NotResolvedError(ConfigError):
 
     ``resolve(allow_unresolved=True)`` raises it too, when a substitution looks
     a key up through a merge stack kept unresolved and cannot tell whether the
-    kept value holds or hides the key (resolution-model §8.2, J7).
+    kept value holds or hides the key (resolution-model §8.2, J7), and when a
+    concatenation puts such a merge with an object on top next to a list
+    (§8.2: it has no keys to convert yet).
 
     Detect with ``isinstance(err, NotResolvedError)``; it also passes
     ``isinstance(err, ConfigError)``.
