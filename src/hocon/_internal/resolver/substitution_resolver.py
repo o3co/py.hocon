@@ -356,12 +356,9 @@ class SubstitutionResolver:
                 result = Unresolved(c, pieces)
             else:
                 self.limits.joined(pieces, c)  # §10.3: charged before the join
-                joined = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
-                if len(joined) != 1:
-                    raise ResolveError(
-                        "internal: concatenation did not join", "", c.line, c.col
-                    )
-                result = joined[0]
+                # No piece is kept unresolved, and at resolve time every pair
+                # of resolved pieces joins or raises (§1.3), so one remains.
+                (result,) = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
         hit = self.memo.concat(key)  # first completed result wins
         if hit is not None:
             return hit

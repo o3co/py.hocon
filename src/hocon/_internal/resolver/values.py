@@ -124,9 +124,6 @@ class Rest:
         i, j = self._start, other._start
         return all(a[i + d] == b[j + d] for d in range(n))
 
-    def __repr__(self) -> str:
-        return f"Rest({self._path[self._start :]!r})"
-
 
 class Scalar:
     """A string, number, boolean or null. ``raw`` is the source text (or the

@@ -31,7 +31,17 @@ from hocon._internal.resolver.convert import to_hocon
 from hocon._internal.resolver.substituted import Substituted
 from hocon._internal.resolver.substitution_resolver import SubstitutionResolver
 from hocon._internal.resolver.types import ResolveOptions
-from hocon._internal.resolver.values import Obj, Patch, Rest, Scalar, Slot, Subst
+from hocon._internal.resolver.values import (
+    Lst,
+    Obj,
+    Patch,
+    Rest,
+    Scalar,
+    Slot,
+    Subst,
+    Unresolved,
+    carries_stack,
+)
 
 
 def _value(text: str) -> Any:
@@ -376,3 +386,123 @@ def test_a_restriction_shares_its_path_and_compares_by_content() -> None:
     assert t._path is a._path  # shared, not copied
     assert t == b.tail() and list(t) == ["x"] and len(t.tail()) == 0
     assert a != t and a != Rest.of(("k", "y"), 0)
+
+
+def _chain_values(kind: str, n: int) -> dict[str, Any]:
+    v: Any = [5] if kind == "list" else {"x": [5]}
+    return {(f"t{i}" if kind == "list" else f"s{i}"): v for i in range(n + 1)}
+
+
+@pytest.mark.parametrize("kind", ["list", "obj"])
+def test_alias_chain_written_twice_in_process(kind: str) -> None:
+    # The same documents as the capped subprocess tests above, small enough
+    # to run in this process: they pin the values (and give the coverage run
+    # the fold-once paths). The subprocess test at n = 100 is the regression
+    # guard for the bound; at n = 12 an exponential walk still finishes.
+    text = _alias_chain(kind, 12)
+    assert _value(text) == {"o": {"x": [5]}, "r": 5, **_chain_values(kind, 12)}
+    out = _deferred(text).resolve(allow_unresolved=True, use_system_environment=False)
+    assert out.get("o.x") == [5]
+
+
+def test_numeric_object_holding_a_kept_stack_converts_to_an_unresolved_item() -> None:
+    # §1.3 rule 0 under allow_unresolved: x.0 keeps an object over ${U} (a
+    # kept stack); converted to a list, it is one unresolved item next to 1.
+    text = "x { 0 = ${U} }\nx { 0 = {a = 1} }\ny = ${x} [1]\n"
+    out = _deferred(text).resolve(allow_unresolved=True, use_system_environment=False)
+    assert out.is_resolved() is False
+    with pytest.raises(hocon.NotResolvedError):
+        out.get("y")
+    with pytest.raises(ResolveError, match="could not resolve"):
+        _value(text)
+    # The item keeps the whole stack (the object over ${U}), marked by ${U}.
+    tree = _tree(text)
+    opts = ResolveOptions(env={}, use_system_environment=False, allow_unresolved=True)
+    root = SubstitutionResolver(tree, opts).resolve()
+    assert isinstance(root, Obj)
+    y = root.fields["y"].stack[0]
+    assert isinstance(y, Lst) and len(y.items) == 2
+    item, last = y.items
+    assert isinstance(item, Unresolved) and isinstance(item.value, Subst)
+    assert item.value.path == ("U",)
+    assert item.stack is not None and len(item.stack) == 2
+    assert isinstance(item.stack[0], Obj) and isinstance(last, Scalar) and last.raw == "1"
+
+
+# --------------------------------------------------------------- lazy objects = their field map
+
+
+def _tree(text: str) -> Obj:
+    tree = hocon.parse(text, env={}, resolve_substitutions=False)._res_obj_root
+    assert tree is not None
+    return tree
+
+
+def _eager(o: Obj) -> tuple[list[str], int, set[str]]:
+    fields = o.fields
+    return list(fields), len(fields), {k for k, s in fields.items() if carries_stack(s.stack)}
+
+
+def _lazy(o: Obj) -> tuple[list[str], int, set[str]]:
+    return list(o.field_keys()), o.nkeys(), set(o.carrying())
+
+
+# `a` holds k = 5 under k = {x = 1} (F6 flags the object), so `a` carries
+# ignored fallbacks (§5.5); `b` and `c` do not.
+_DOC = "o { a { k = 5, k = {x = 1} }, b = 1, c { d = 2 } }\np { c { e = 3 }, f = 4 }\n"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda o: Patch(o, "b", None),  # a key removed
+        lambda o: Patch(o, "a", Slot("a", [Obj({})], ("o", "a"), True)),  # replaced, clean
+        lambda o: Patch(o, "c", o.fields["a"]),  # replaced by a carrying field
+        lambda o: Patch(Patch(o, "b", None), "zz", None),  # removing an absent key
+        lambda o: Substituted(o, Subst(("o",), False), ("o",)),
+    ],
+    ids=["removed", "replaced", "replaced-carrying", "absent", "substituted"],
+)
+def test_patch_and_substituted_answer_as_their_field_map(build: Any) -> None:
+    # §10.2 items 6 and 7: keys, key count and carrying keys are answered
+    # without the field map, and must equal what the field map gives.
+    o = _tree(_DOC).fields["o"].stack[0]
+    assert isinstance(o, Obj)
+    assert _lazy(build(o)) == _eager(build(o))
+
+
+def test_overlay_answers_as_its_merged_fields() -> None:
+    tree = _tree(_DOC)
+    o, p = tree.fields["o"].stack[0], tree.fields["p"].stack[0]
+    assert isinstance(o, Obj) and isinstance(p, Obj)
+
+    def build() -> merge.Overlay:
+        # A nested overlay, a patch and a §5.5 wrapper as layers. (Which
+        # layer is the widest changes only the cost, not the answer.)
+        inner = merge.Overlay([Patch(o, "b", None), p])
+        return merge.Overlay([Substituted(p, Subst(("p",), False), ("p",)), inner, o])
+
+    keys, n, carrying = _lazy(build())
+    assert keys == ["a", "b", "c", "f"]  # bottom layer first (F5)
+    assert n == 4
+    assert carrying == _eager_carrying(build()) == {"a"}
+
+
+def _eager_carrying(ov: merge.Overlay) -> set[str]:
+    return {k for k, s in ov.fields.items() if carries_stack(s.stack)}
+
+
+def test_overlay_carrying_looks_at_keys_outside_the_widest_layer() -> None:
+    # r is the widest layer. k carries only once folded (F6 flags q's object
+    # over r's 5), and a is held only by o: both are candidates although the
+    # widest layer does not list them as carrying.
+    doc = "q { k = {x = 1} }\nr { k = 5, m = 1, n = 2, w = 3 }\no { a { k = 5, k = {x = 1} } }\n"
+    tree = _tree(doc)
+    q, o, r = (tree.fields[k].stack[0] for k in ("q", "o", "r"))
+    assert isinstance(q, Obj) and isinstance(o, Obj) and isinstance(r, Obj)
+    lazy = set(merge.Overlay([q, o, r]).carrying())
+    assert lazy == _eager_carrying(merge.Overlay([q, o, r])) == {"k", "a"}
+
+
+def test_a_restriction_is_not_a_tuple() -> None:
+    assert Rest.of(("a",), 0) != ("a",)
