@@ -21,11 +21,14 @@ from hocon import ParseError
         "a = [x:y]\n",  # uf09
         "a { b = x=y }\n",  # uf10
         "a = 1\nb = ${a}:x\n",  # uf11
+        "a += x:y\n",
+        "a = x: y\n",
+        "[x:y]\n",
     ],
-    ids=["uf05", "uf06", "uf07", "uf08", "uf09", "uf10", "uf11"],
+    ids=["uf05", "uf06", "uf07", "uf08", "uf09", "uf10", "uf11", "pluseq", "spaced", "root-list"],
 )
 def test_a_separator_after_a_value_is_a_parse_error(text: str) -> None:
-    with pytest.raises(ParseError):
+    with pytest.raises(ParseError, match="is not allowed in an unquoted value"):
         hocon.parse(text, env={})
     with pytest.raises(ParseError):  # at parse time, before any resolve
         hocon.parse(text, env={}, resolve_substitutions=False)
