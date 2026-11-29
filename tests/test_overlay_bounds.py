@@ -55,6 +55,52 @@ def test_the_join_asks_each_layer_once_per_own_key(
     assert large < 3 * small, (small, large)
 
 
+@pytest.mark.parametrize("allow_unresolved", [False, True], ids=["strict", "allow-unresolved"])
+def test_the_same_wide_object_joined_n_times_asks_the_top_layer_only(
+    monkeypatch: pytest.MonkeyPatch, allow_unresolved: bool
+) -> None:
+    # `${o} ${o} ... [1]` with o's N keys: every key's top slot is a scalar,
+    # so its fold stops at the top layer and no lower layer is asked. Asking
+    # every layer for every key (py.hocon#88 review) was N x N lookups.
+    calls = [0]
+    orig = Substituted.get_field
+
+    def counted(self: Substituted, k: str) -> Slot | None:
+        calls[0] += 1
+        return orig(self, k)
+
+    monkeypatch.setattr(Substituted, "get_field", counted)
+
+    def count(n: int) -> int:
+        calls[0] = 0
+        o = "o = {" + ", ".join(f"{i} = {i}" for i in range(n)) + "}\n"
+        text = o + "x = " + " ".join(["${o}"] * n) + " [1]"
+        text += (" ${missing}" if allow_unresolved else "") + "\n"
+        cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+        cfg = cfg.resolve(allow_unresolved=allow_unresolved, use_system_environment=False)
+        if not allow_unresolved:
+            assert cfg.get_list("x") == [*range(n), 1]
+        return calls[0]
+
+    small, large = count(150), count(300)
+    assert small > 0
+    assert large < 3 * small, (small, large)
+
+
+def test_a_shared_key_nests_as_deep_as_before() -> None:
+    # Each object shares the key k, whose objects fold into a chain of nested
+    # overlays, one per object. A lookup through the chain costs one frame
+    # per level, as on main: 600 levels resolve (py.hocon#88 review: a fold
+    # split into generators cost four frames per level, and failed from
+    # about 250).
+    n = 600
+    objs = "".join(f"o{i} = {{k = {{a{i} = {i}}}}}\n" for i in range(n))
+    text = objs + "x = " + " ".join(f"${{o{i}}}" for i in range(n)) + "\n"
+    cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+    got = cfg.resolve(use_system_environment=False).get_config("x.k")
+    assert got.get_int("a0") == 0 and got.get_int(f"a{n - 1}") == n - 1
+
+
 def test_a_wrapper_does_not_record_a_miss() -> None:
     # A miss is answered by the base again; recorded, it cost an entry per
     # missing key in every wrapper (py.hocon#88).

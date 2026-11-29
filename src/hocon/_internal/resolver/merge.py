@@ -206,19 +206,12 @@ class Overlay(Obj):
             return self._fields.get(k)
         if k in self._cache:
             return self._cache[k]
-        found: Iterable[Slot]
-        if self._index is not None:
-            found = self._index.get(k, ())
-        else:
-            found = (f for f in (layer.get_field(k) for layer in self.layers) if f is not None)
-        r = self._fold(k, found)
-        self._cache[k] = r
-        return r
-
-    def _fold(self, k: str, found: Iterable[Slot]) -> Slot | None:
-        """Fold the slots ``found`` for ``k``, top layer first. ``found`` is
-        lazy when it asks each layer, so the fold stops asking at the first
-        stack that ignores fallbacks."""
+        # The slots for k, top layer first: from the index while ``fields``
+        # builds the field map, otherwise asked of each layer in turn, so the
+        # fold stops asking at the first stack that ignores fallbacks. One
+        # loop in this frame: a nested overlay costs one frame per level.
+        index = self._index
+        src: Iterable[object] = index.get(k, ()) if index is not None else self.layers
         first: Slot | None = None
         st: Stack = []
         # §10.2 item 9: every entry folded so far, by identity, and whether a
@@ -226,7 +219,10 @@ class Overlay(Obj):
         seen: dict[int, Val] = {}
         kept = False
         owned = False
-        for f in found:
+        for item in src:
+            f = cast("Slot", item) if index is not None else cast("Obj", item).get_field(k)
+            if f is None:
+                continue
             fs = f.stack
             if first is None:
                 first, st = f, fs
@@ -244,20 +240,35 @@ class Overlay(Obj):
             kept = kept or any(isinstance(x, Unresolved) for x in fs)
             if stack_ignores_fallbacks(st):
                 break
-        return None if first is None else first if not owned else Slot(k, st, first.path, True)
+        r = None if first is None else first if not owned else Slot(k, st, first.path, True)
+        self._cache[k] = r
+        return r
 
     def _slots_by_key(self) -> dict[str, list[Slot]]:
-        """Every layer's own slots by key, top layer first: one pass over
-        each layer's own keys, so building the field map costs the layers'
-        key count, not keys × layers (py.hocon#88). A layer is asked only for
-        a key it has, so no layer records a miss."""
+        """Every layer's slots by key, top layer first, for ``fields`` to fold
+        each key from (py.hocon#88). One pass down the layers: each layer is
+        asked only for the keys still open there, by walking whichever is
+        smaller, its own keys or the open ones. A key closes when its first
+        slot's stack ignores fallbacks, where :meth:`get_field`'s fold stops
+        too. So N layers with one key each cost N lookups, not N x N, and N
+        layers with the same N keys cost N, as the lazy fold does."""
         if self._index is None:
             index: dict[str, list[Slot]] = {}
+            open_keys = set(self.field_keys())
             for layer in self.layers:
-                for k in layer.field_keys():
+                if not open_keys:
+                    break
+                keys = layer.field_keys() if layer.nkeys() <= len(open_keys) else list(open_keys)
+                for k in keys:
+                    if k not in open_keys:
+                        continue
                     f = layer.get_field(k)
-                    if f is not None:
-                        index.setdefault(k, []).append(f)
+                    if f is None:
+                        continue
+                    slots = index.setdefault(k, [])
+                    slots.append(f)
+                    if len(slots) == 1 and stack_ignores_fallbacks(f.stack):
+                        open_keys.discard(k)
             self._index = index
         return self._index
 
