@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **§11 J5, under `allow_unresolved`:** a lookup that reaches an emptied
     field and finds nothing keeps a required substitution unresolved,
     instead of a cycle error. Strict mode is unchanged.
+- **BREAKING (S8.1): a `:` or `=` after a value is a parse error**
+  ([py.hocon#84](https://github.com/o3co/py.hocon/issues/84)), as in
+  Lightbend 1.4.10: `a = x:y`, `a = x = y`, `a = 1:2`, `a = [x:y]`,
+  `a { b = x=y }` and `b = ${a}:x` are rejected. py read them as text.
+  **Workaround**: quote the value (`a = "x:y"`, or `a = x":"y`).
 
 - **BREAKING: a new resolution layer — keep every assignment, and resolve
   `${}` only when a value is taken out** (the #67 window:
