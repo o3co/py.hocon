@@ -132,7 +132,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     optional (`${?U}`);
   - a concatenation with a field that keeps a list over an unresolved entry
     stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
-    "cannot concatenate scalar with array" error).
+    "cannot concatenate scalar with array" error);
+  - **BREAKING:** a concatenation stays unresolved only when one of its
+    pieces is an unresolved substitution, a field kept unresolved or another
+    such concatenation (resolution-model §8.2, round 3,
+    [xx.hocon#150](https://github.com/o3co/xx.hocon/pull/150)). An object or
+    a list that merely holds an unresolved value is joined as usual, so
+    `x = { k = ${missing} }`, `y = ${x} [1, 2, 3]` is now a "cannot
+    concatenate object with array" `ResolveError`, as Lightbend 1.4.10's
+    `WrongType` (dr49; before, `y` stayed unresolved). An object with
+    numeric keys still converts to a list first (`x = { 0 = ${missing} }`,
+    `y = ${x} [1]` stays unresolved). A concatenation that stays unresolved
+    and is used inside another one is flattened into it, as Lightbend
+    flattens nested concatenations: `a = ${missing} [1]`, `b = ${a} { x = 2 }`
+    is the same type error. **Workaround**: give the substitution a value, or
+    do not concatenate an object with a list.
 
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
@@ -162,6 +176,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A look-back that rebuilds an object resolves instead of recursing without
+  bound** (resolution-model §6.1 / §11 J8 [o3co], round 3,
+  [xx.hocon#150](https://github.com/o3co/xx.hocon/pull/150)). A reference
+  that the resolver creates in place of a child of a substituted object is
+  now one cycle marker however often it is created, so `x = ${?d.k}`,
+  `d = {k = ${?d.k} [1]} ${?a}`, `d.k = [${?c}]`, `d = ${?d}` gives
+  `{"d": {"k": []}, "x": []}`, as Lightbend 1.4.10 (before, a `ParseError`
+  from the nesting guard). **BREAKING** on J8's cost
+  ([xx.hocon#149](https://github.com/o3co/xx.hocon/issues/149) tracks
+  Lightbend parity): `p = ${?d.k}`, `d = {k = [1]} ${?p}`,
+  `d.k = ${?zz}`, `d = ${d}` is a cycle error, and with `d = ${?d}` it
+  leaves `p` out, where Lightbend gives `p = [1]`. py 1.14.x gave
+  `{"d": {}}` on both, dropping the values silently. **Workaround**: write
+  the value without reading it back through `d`.
+- **Resolution cost bounds** (resolution-model §10.2 items 6–10, round 3):
+  writing one key N times or adding N keys to one object no longer copies on
+  every write (28,000 writes: 2.8 s → 1.0 s; 16,000 keys: 25 s → 0.7 s);
+  aliases written twice (`t_i = ${t_(i-1)}`, twice per level) no longer
+  double the work per level (n = 100 never finished; now 0.02 s); one reader
+  of an n-level path looks each level up once (n = 1,600: 29 s → 0.1 s); and
+  overlays and restricted objects answer their key list and "carries ignored
+  fallbacks" without building a field map. Values are unchanged.
+- **`Config.resolve()` and `resolve_with()` raise `ResolveError`, not a bare
+  `RecursionError`, past the interpreter's stack** (a substitution chain of
+  thousands of links read from its far end). `parse()` already raised
+  `ParseError` there.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text, not a number**, as in Lightbend 1.4.10 (lightbend/config#861)
   — the same as a run that starts with `.`. Lightbend 1.4.9 and earlier, and
