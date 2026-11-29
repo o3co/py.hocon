@@ -154,6 +154,38 @@ def test_a_fold_that_stops_below_the_top_layer_stops_asking(
     assert large < 3 * small, (small, large)
 
 
+def test_nested_overlays_of_one_wide_object_are_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Overlay([wide, Overlay([wide]) x N, tail]): the top layer closes wide's
+    # N keys and only tail's key stays open. Listing each nested overlay's N
+    # keys to choose how to ask it cost N x N keys and memory (py.hocon#91
+    # review); asking it for the one open key costs one lookup. Count the
+    # keys the overlays list for N and 2N.
+    listed = [0]
+    orig = Overlay.field_keys
+
+    def counted(self: Overlay) -> list[str]:
+        out = orig(self)
+        listed[0] += len(out)
+        return out
+
+    monkeypatch.setattr(Overlay, "field_keys", counted)
+    one = [Scalar("1", "number", False)]
+
+    def count(n: int) -> int:
+        listed[0] = 0
+        wide = Obj({f"k{i}": Slot(f"k{i}", one, (f"k{i}",)) for i in range(n)})
+        tail = Obj({"t": Slot("t", one, ("t",))})
+        ov = Overlay([wide, *[Overlay([wide]) for _ in range(n)], tail])
+        assert len(ov.fields) == n + 1
+        return listed[0]
+
+    small, large = count(300), count(600)
+    assert small > 0
+    assert large < 3 * small, (small, large)
+
+
 def test_a_shared_key_nests_as_deep_as_before() -> None:
     # Each object shares the key k, whose objects fold into a chain of nested
     # overlays, one per object. A lookup through the chain costs one frame
