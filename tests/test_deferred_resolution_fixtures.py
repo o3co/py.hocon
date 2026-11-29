@@ -51,6 +51,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -421,7 +423,30 @@ def _is_type_error(err: Exception) -> bool:
     return False
 
 
-_GETTER_KEYS = {"path", "expectString", "expectInt", "expectArray", "expectError"}
+# The runner fails on a key it does not know, so a fixture that asserts
+# something new cannot pass by being skipped.
+_EXPECT_KEYS = {
+    "outcome", "json", "isResolved", "getter", "errorCategory", "errorAt", "errorContains",
+}
+_GETTER_KEYS = {
+    "path", "probe", "expectString", "expectInt", "expectDouble", "expectArray", "expectError",
+}
+
+# The typed number reads (xx.hocon#171): expectInt and probe int read with the
+# integer getter, expectDouble and probe double with the floating-point one. The
+# fixture README asks an implementation with its own typed decoding path to
+# assert the same expectations there, so each also reads with decode.
+_Read = Callable[[Config, str], Any]
+_NUMBER_READS: dict[str, tuple[tuple[str, _Read], ...]] = {
+    "int": (
+        ("get_int", lambda c, p: c.get_int(p)),
+        ("decode int", lambda c, p: c.decode(int, p)),
+    ),
+    "double": (
+        ("get_float", lambda c, p: c.get_float(p)),
+        ("decode float", lambda c, p: c.decode(float, p)),
+    ),
+}
 
 
 def _norm(v: Any) -> Any:
@@ -441,34 +466,85 @@ def _norm(v: Any) -> Any:
     return ("str", v)
 
 
-def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> None:
+def _is_category(err: ConfigError, want: str) -> bool:
+    """A getter's error is the fixture's NotResolved or TypeError (Lightbend's
+    WrongType: a ConfigError that is not NotResolvedError and not "path not
+    found")."""
+    if want == "NotResolved":
+        return isinstance(err, NotResolvedError)
+    return not isinstance(err, NotResolvedError) and str(err).startswith("expected ")
+
+
+def _number_misses(
+    cfg: Config, path: str, probe: str, check: Callable[[Any], bool], want: str
+) -> list[tuple[str, str]]:
+    """The typed number reads of ``path`` that do not give ``want``, as
+    ("<read> <path> -> <what it gave>", detail); what a read gave is its error
+    class or the value's repr. A read that raises anything but a ConfigError
+    propagates."""
+    misses: list[tuple[str, str]] = []
+    for label, read in _NUMBER_READS[probe]:
+        try:
+            got: Any = read(cfg, path)
+        except ConfigError as err:
+            got = err
+        if not check(got):
+            gave = type(got).__name__ if isinstance(got, ConfigError) else repr(got)
+            misses.append(
+                (f"{label} {path} -> {gave}", f"{label} {path!r} gave {got!r}, want {want}")
+            )
+    return misses
+
+
+def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> list[tuple[str, str]]:
+    """Check one getter assertion. A typed number read that misses is
+    returned as (miss, detail), for _validate_success to match against
+    _GETTER_GAPS; every other miss fails here."""
     unknown = set(g) - _GETTER_KEYS
     assert not unknown, f"{stem}: unsupported getter assertion keys {sorted(unknown)}"
+    expects = sorted(k for k in g if k.startswith("expect"))
+    assert len(expects) == 1, f"{stem}: a getter assertion sets one expect key, got {expects}"
     path = g["path"]
+    probe = g.get("probe")
+    if probe is not None:
+        assert probe in _NUMBER_READS, f"{stem}: unsupported probe {probe!r}"
+        assert "expectError" in g, f"{stem}: probe goes with expectError, got {expects}"
     if "expectError" in g:
+        want = g["expectError"]
+        assert want in ("NotResolved", "TypeError"), f"{stem}: unsupported expectError {want!r}"
+        if probe is not None:
+            return _number_misses(
+                cfg, path, probe,
+                lambda got: isinstance(got, ConfigError) and _is_category(got, want), want,
+            )
         # The string getter, as the fixture conventions' "Getter assertions"
         # probe (Lightbend's getString): NotResolved for a kept value it
         # cannot see through, TypeError (a ConfigError that is not
         # NotResolvedError and not "path not found") for an object, a list,
         # a kept stack with an object on top, or a path below a scalar or list.
-        want = g["expectError"]
-        assert want in ("NotResolved", "TypeError"), f"{stem}: unsupported expectError {want!r}"
         with pytest.raises(ConfigError) as e:
             cfg.get_string(path)
         err = e.value
         where = f"{stem}: getter {path!r}: {err!r}"
-        if want == "NotResolved":
-            assert isinstance(err, NotResolvedError), where
-        else:
-            assert not isinstance(err, NotResolvedError), where
+        assert _is_category(err, want), where
+        if want == "TypeError":
             assert str(err).startswith("expected scalar at "), where
-        return
+        return []
+    if "expectInt" in g:
+        n = g["expectInt"]
+        return _number_misses(
+            cfg, path, "int", lambda got: type(got) is int and got == n, repr(n)
+        )
+    if "expectDouble" in g:
+        x = g["expectDouble"]
+        return _number_misses(
+            cfg, path, "double", lambda got: type(got) is float and got == x, repr(x)
+        )
     if "expectString" in g:
         assert cfg.get_string(path) == g["expectString"], f"{stem}: getter {path!r}"
-    if "expectInt" in g:
-        assert cfg.get_number(path) == g["expectInt"], f"{stem}: getter {path!r}"
     if "expectArray" in g:
         assert cfg.get_list(path) == g["expectArray"], f"{stem}: getter {path!r}"
+    return []
 
 
 def _validate_success(
@@ -501,10 +577,22 @@ def _validate_success(
                 mismatch = _TreeMismatch(f"{stem}: JSON tree mismatch\n got:  {got}\n want: {want}")
     # Getters run before a tree mismatch is raised, so a known gap's getters
     # are still checked.
+    misses: list[tuple[str, str]] = []
     for g in expect.get("getter", []):
-        _assert_getter(stem, cfg, g)
+        misses += _assert_getter(stem, cfg, g)
+    detail = "; ".join(d for _, d in misses)
+    gap = _GETTER_GAPS.get(stem)
+    if gap is None:
+        assert not misses, f"{stem}: {detail}"
+    else:
+        failed = {label for label, _ in misses}
+        assert failed == gap[0], (
+            f"{stem}: listed getter gap {sorted(gap[0])}, but missed {sorted(failed)}: {detail}"
+        )
     if mismatch is not None:
         raise mismatch
+    if gap is not None:
+        raise _GetterGap(f"{stem}: {detail}")
 
 
 def _validate_error(
@@ -562,11 +650,65 @@ class _PendingMismatch(AssertionError):
     its xfail accepts."""
 
 
-def _params() -> list[Any]:
-    if not _DR_YAML.is_dir():
+# Getter gaps: scenarios where py's typed number reads do not give Lightbend's
+# result yet. An entry names exactly the reads that miss and what each gives
+# ("<read> <path> -> <error class or value>"): _validate_success raises
+# _GetterGap, the only failure the strict xfail accepts, when those reads miss
+# that way and no others miss. Fewer misses (the gap closed, fully or in part),
+# more, or a listed read that misses another way fail the run, and so does a
+# tree mismatch or any other failure. An entry whose scenario is not on disk yet (dr62-dr72 come
+# with xx.hocon#172) has no effect: it is neither a pass nor a fail, and it
+# becomes a strict xfail once the fixture is published.
+_XX171_TRIM = (
+    "pending xx.hocon#171: padding <= U+0020 on the getters and decode to float "
+    "(coerce_number does not trim)"
+)
+_XX171_FRACTION = (
+    "pending xx.hocon#171: the integer result of a fractional string "
+    "(decode to int refuses 1.5; get_int truncates, as Lightbend)"
+)
+_REFUSED = " -> ConfigError"
+# "1.0 ": decode to int trims (py.hocon#86); the getters and decode to float do not.
+_PADDED_FLOAT = frozenset(r + _REFUSED for r in ("get_int a", "get_float a", "decode float a"))
+# " 1": integer text, which no read trims.
+_PADDED_INT = _PADDED_FLOAT | {"decode int a" + _REFUSED}
+# decode checks the requested path's subtree for placeholders, so a path below
+# a kept stack is NotResolved, where the getter reads it through the stack's
+# top object as Lightbend's does.
+_DECODE_KEPT = (
+    "py decode: a path below a kept stack is NotResolved where get_int reads "
+    "it through the top object (pending a py decode fix)"
+)
+_NOT_RESOLVED = " -> NotResolvedError"
+_GETTER_GAPS: dict[str, tuple[frozenset[str], str]] = {
+    "dr54-kept-stack-carries-reference-kept": (
+        frozenset({"decode int b.x" + _NOT_RESOLVED}), _DECODE_KEPT
+    ),
+    "dr56-shadow-skip-over-kept-stack": (
+        frozenset({"decode int a.x" + _NOT_RESOLVED, "decode int b.x" + _NOT_RESOLVED}),
+        _DECODE_KEPT,
+    ),
+    "dr57-alias-reaching-empty-kept-unresolved": (
+        frozenset({"decode int foo.a" + _NOT_RESOLVED}), _DECODE_KEPT
+    ),
+    "dr63-number-string-trailing-space": (_PADDED_FLOAT, _XX171_TRIM),
+    "dr64-number-string-trailing-tab": (_PADDED_FLOAT, _XX171_TRIM),
+    "dr65-number-string-leading-space": (_PADDED_INT, _XX171_TRIM),
+    "dr66-number-string-trailing-space-int": (_PADDED_INT, _XX171_TRIM),
+    "dr72-number-string-fraction": (frozenset({"decode int a" + _REFUSED}), _XX171_FRACTION),
+}
+
+
+class _GetterGap(AssertionError):
+    """A _GETTER_GAPS scenario missed exactly its listed reads: the only
+    failure its xfail accepts."""
+
+
+def _params(dr_yaml: Path = _DR_YAML) -> list[Any]:
+    if not dr_yaml.is_dir():
         return []
     params: list[Any] = []
-    for path in sorted(_DR_YAML.glob("*.yaml")):
+    for path in sorted(dr_yaml.glob("*.yaml")):
         stem = path.stem  # e.g. "dr01-basic-fallback"
         marks = []
         if stem in _KNOWN_GAPS:
@@ -578,6 +720,10 @@ def _params() -> list[Any]:
                 pytest.mark.xfail(
                     strict=True, raises=_PendingMismatch, reason=_PENDING_ALIGNMENT[stem]
                 )
+            )
+        if stem in _GETTER_GAPS:
+            marks.append(
+                pytest.mark.xfail(strict=True, raises=_GetterGap, reason=_GETTER_GAPS[stem][1])
             )
         params.append(pytest.param(stem, _load_scenario(path), id=stem, marks=marks))
     return params
@@ -615,6 +761,8 @@ def _validate(
     final_name: str,
 ) -> None:
     expect = scenario["expect"]
+    unknown = set(expect) - _EXPECT_KEYS
+    assert not unknown, f"{stem}: unsupported expect keys {sorted(unknown)}"
     outcome = expect.get("outcome")
     if outcome == "error":
         _validate_error(stem, expect, step_errors)
@@ -627,6 +775,127 @@ def _validate(
 def test_corpus_complete() -> None:
     # Guard against a silently-missing corpus producing a green run.
     assert len(_PARAMS) >= 30, "deferred-resolution corpus looks too small — run `make testdata`"
+
+
+# ─── runner self-checks: unknown keys and getter gaps ──────────────────────────
+
+_NUMBER_SCENARIO = """\
+description: a runner self-check
+
+sources:
+  receiver:
+    parseString: |
+      a = {value}
+
+build:
+  - {{ op: take, source: receiver, as: r0 }}
+  - {{ op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }}
+
+expect:
+  outcome: success
+{extra}  getter:
+{getters}
+"""
+_INT_DOUBLE = '    - { path: "a", expectInt: 1 }\n    - { path: "a", expectDouble: 1.0 }'
+
+
+def _write(dir_: Path, stem: str, value: str, getters: str = _INT_DOUBLE, extra: str = "") -> Path:
+    path = dir_ / f"{stem}.yaml"
+    path.write_text(
+        _NUMBER_SCENARIO.format(value=value, getters=getters, extra=extra), encoding="utf-8"
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("getters", "extra", "match"),
+    [
+        ('    - { path: "a", expectLong: 1 }', "", "unsupported getter assertion keys"),
+        ('    - { path: "a", probe: long, expectError: TypeError }', "", "unsupported probe"),
+        ('    - { path: "a", probe: int, expectInt: 1 }', "", "probe goes with expectError"),
+        ('    - { path: "a", expectInt: 1, expectDouble: 1.0 }', "", "sets one expect key"),
+        (_INT_DOUBLE, "  expectLong: 1\n", "unsupported expect keys"),
+    ],
+    ids=["getter-key", "probe", "probe-without-error", "two-expects", "expect-key"],
+)
+def test_unknown_key_fails_the_run(
+    tmp_path: Path, getters: str, extra: str, match: str
+) -> None:
+    # A key the runner does not know fails, never skips (the fixture "1" passes
+    # every known assertion).
+    scenario = _load_scenario(_write(tmp_path, "dr00-x", '"1"', getters, extra))
+    with pytest.raises(AssertionError, match=match):
+        test_scenario("dr00-x", scenario)
+
+
+_GAP = "dr63-number-string-trailing-space"
+
+
+@pytest.fixture
+def _own_expected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The gap self-checks compare the tree with their own in-YAML json, not
+    # with the published Lightbend file for the same stem.
+    monkeypatch.setattr(sys.modules[__name__], "_DR_EXPECTED", tmp_path / "expected")
+
+
+def test_getter_gap_without_its_fixture_is_not_collected(tmp_path: Path) -> None:
+    # Before xx.hocon#172 is published the listed fixture is absent: it gives no
+    # test, so neither a pass nor a strict-xfail XPASS.
+    assert _GAP in _GETTER_GAPS
+    _write(tmp_path, "dr01-x", '"1"')
+    params = _params(tmp_path)
+    assert [p.id for p in params] == ["dr01-x"]
+    assert not params[0].marks
+    assert _params(tmp_path / "absent") == []
+
+
+@pytest.mark.usefixtures("_own_expected")
+def test_getter_gap_with_its_fixture_is_a_typed_gap(tmp_path: Path) -> None:
+    # Once the fixture is on disk the entry is a strict xfail that accepts
+    # only _GetterGap, which the listed misses raise.
+    _write(tmp_path, _GAP, '"1.0 "')
+    [param] = _params(tmp_path)
+    [mark] = param.marks
+    assert mark.name == "xfail"
+    assert mark.kwargs == {
+        "strict": True, "raises": _GetterGap, "reason": _GETTER_GAPS[_GAP][1]
+    }
+    with pytest.raises(_GetterGap):
+        test_scenario(_GAP, param.values[1])
+
+
+@pytest.mark.usefixtures("_own_expected")
+@pytest.mark.parametrize(
+    ("value", "extra", "match"),
+    [
+        ('"1.0"', "", "but missed \\[\\]"),
+        ('"1.0x"', "", "but missed \\["),
+        ('"1.0 "', '  json: |\n    {"a": "x"}\n', "JSON tree mismatch"),
+        ('"1.0 " ]', "", "unexpected error at step"),
+    ],
+    ids=["gap-closed", "more-misses", "tree-mismatch", "step-error"],
+)
+def test_getter_gap_other_failures_fail_the_run(
+    tmp_path: Path, value: str, extra: str, match: str
+) -> None:
+    # Fewer misses than listed (the gap closed), more, a tree mismatch or a
+    # step error is not the gap.
+    scenario = _load_scenario(_write(tmp_path, _GAP, value, extra=extra))
+    with pytest.raises(AssertionError, match=match) as e:
+        test_scenario(_GAP, scenario)
+    assert not isinstance(e.value, _GetterGap)
+
+
+@pytest.mark.usefixtures("_own_expected")
+def test_getter_gap_read_missing_another_way_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A listed read that gives a wrong value instead of its listed error.
+    monkeypatch.setattr(Config, "get_int", lambda self, path: 2)
+    scenario = _load_scenario(_write(tmp_path, _GAP, '"1.0 "'))
+    with pytest.raises(AssertionError, match="get_int a -> 2") as e:
+        test_scenario(_GAP, scenario)
+    assert not isinstance(e.value, _GetterGap)
 
 
 # ─── programmatic companions the YAML schema cannot express (fixture README) ───

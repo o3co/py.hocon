@@ -37,6 +37,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **§11 J5, under `allow_unresolved`:** a lookup that reaches an emptied
     field and finds nothing keeps a required substitution unresolved,
     instead of a cycle error. Strict mode is unchanged.
+- **BREAKING (S8.1): a `:` or `=` after a value is a parse error**
+  ([py.hocon#84](https://github.com/o3co/py.hocon/issues/84)), as in
+  Lightbend 1.4.10: `a = x:y`, `a = x = y`, `a = 1:2`, `a = [x:y]`,
+  `a { b = x=y }` and `b = ${a}:x` are rejected. py read them as text.
+  **Workaround**: quote the value (`a = "x:y"`, or `a = x":"y`).
+- **BREAKING: `decode` to `int` reads number text as Lightbend does**
+  ([py.hocon#86](https://github.com/o3co/py.hocon/issues/86)): leading and
+  trailing code points up to U+0020 are still trimmed, so `"1.0 "`, `" 1.0"`
+  and `"1.0\t"` still give 1. Other whitespace is no longer trimmed, and
+  underscores or non-ASCII digits are not a number (Lightbend's
+  `Double.parseDouble`): `"1.0\u0085"` (NEL), `"1.0\u00a0"` (NBSP) and
+  `"1_0.0"` are now a `ConfigError` (they gave 1, 1 and 10). Control
+  characters at either end that py did not trim before (U+0000–U+0008,
+  U+000E–U+001B, for example `"\u00001.0"`) are now trimmed, as Java's
+  `trim()` does: they gave a `ConfigError` and now give 1.
+  **Workaround**: write the number without the extra character.
 
 - **BREAKING: a new resolution layer — keep every assignment, and resolve
   `${}` only when a value is taken out** (the #67 window:

@@ -545,9 +545,16 @@ class _Parser:
                     t.value, self._scalar_value_type(t.value, t.line, t.col), Pos(t.line, t.col)
                 )
             elif (t.kind == "colon" or t.kind == "equals") and len(parts) > 0:
-                # In value concat context, colon/equals after a part are plain chars.
-                self._advance()
-                node = AstScalar(t.value, "string", Pos(t.line, t.col))
+                # S8.1 forbids ':' and '=' in an unquoted string, and nothing
+                # may follow a value with one (Lightbend 1.4.10: "Expecting
+                # end of input or a comma, got ':'"; py.hocon#84).
+                raise ParseError(
+                    f"expecting the end of the value or a comma, got {t.value!r} "
+                    f"({t.value!r} is not allowed in an unquoted value; to keep it, "
+                    f'quote the value, e.g. "x{t.value}y")',
+                    t.line,
+                    t.col,
+                )
             else:
                 break
             if had_space:
