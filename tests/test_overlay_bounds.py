@@ -168,6 +168,30 @@ def test_a_shared_key_nests_as_deep_as_before() -> None:
     assert got.get_int("a0") == 0 and got.get_int(f"a{n - 1}") == n - 1
 
 
+def test_a_key_walk_starts_from_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A key walk recurses through nested overlays, so where it starts sets
+    # how deep a document can nest. Every walk starts in Overlay.fields, as
+    # on main: started two frames below it (_fold_all counting a nested
+    # layer's keys), the shared-key shape loaded one level less than main
+    # (984 against 985 under the default recursion limit).
+    import sys
+
+    orig = Overlay.field_keys
+    callers: set[str] = set()
+
+    def walking(self: Overlay) -> list[str]:
+        if self._keys is None and self._kref is None:  # this call walks
+            callers.add(sys._getframe(1).f_code.co_name)
+        return orig(self)
+
+    monkeypatch.setattr(Overlay, "field_keys", walking)
+    n = 50
+    objs = "".join(f"o{i} = {{k = {{a{i} = {i}}}}}\n" for i in range(n))
+    text = objs + "x = " + " ".join(f"${{o{i}}}" for i in range(n)) + "\n"
+    hocon.parse(text, env={}).to_object()
+    assert callers == {"fields"}
+
+
 def test_a_wrapper_does_not_record_a_miss() -> None:
     # A miss is answered by the base again; recorded, it cost an entry per
     # missing key in every wrapper (py.hocon#88).

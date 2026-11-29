@@ -205,12 +205,16 @@ class Overlay(Obj):
         # Each layer in turn, top first, until the fold stops (F2). The loop
         # stays in this frame (a fold step returns before the next layer is
         # asked), so a nested overlay costs one frame per level.
-        fold = _Fold()
+        fold: _Fold | None = None  # made at the first slot: most layers miss
         for layer in self.layers:
             f = layer.get_field(k)
-            if f is not None and fold.add(f):
+            if f is None:
+                continue
+            if fold is None:
+                fold = _Fold()
+            if fold.add(f):
                 break
-        r = fold.result(k)
+        r = None if fold is None else fold.result(k)
         self._cache[k] = r
         return r
 
@@ -309,9 +313,21 @@ class Overlay(Obj):
     @property
     def fields(self) -> dict[str, Slot]:
         if self._fields is None:
+            # The keys, and each nested overlay layer's keys (which _fold_all
+            # counts), are listed from this frame: a key walk recurses through
+            # nested overlays, and started frames deeper it would cost levels
+            # of nesting. A §5.5 wrapper is unwrapped in a loop, as the walk
+            # does.
+            keys = self.field_keys()
+            for layer in self.layers:
+                base = layer
+                while isinstance(base, Substituted):
+                    base = base.base
+                if isinstance(base, Overlay):
+                    base.field_keys()
             folds = self._fold_all()
             fields: dict[str, Slot] = {}
-            for k in self.field_keys():
+            for k in keys:
                 if k in self._cache:
                     s = self._cache[k]
                 else:
