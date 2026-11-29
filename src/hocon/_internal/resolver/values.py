@@ -308,10 +308,12 @@ class Unresolved:
     required substitution, a concatenation holding one, or a merge stack
     holding one. It absorbs the list item it appears in. ``value`` is the
     model value that could not be resolved (None for a merge stack whose
-    unresolved part is nested in an entry). For a concatenation, ``pieces``
-    are its pieces joined as far as they go; a concatenation it is
-    substituted into joins them again, so a type error among known pieces
-    still raises (as in Lightbend, which flattens a partial concatenation).
+    unresolved part is nested in an entry). For a kept concatenation,
+    ``pieces`` are its pieces, not joined, a kept concatenation among them
+    flattened into them; a concatenation it is substituted into flattens it
+    in turn, so its known pieces meet their new neighbours and a type error
+    among them still raises (as in Lightbend, which flattens nested
+    concatenations; §8.2).
     For a merge stack, ``stack`` is every entry an unrestricted walk kept,
     top first: entries stay apart only when one is or holds something
     unresolved, which neither merges nor ends the walk (§3.2; Lightbend's

@@ -168,12 +168,14 @@ def test_message_carries_the_origin_like_the_cycle_error() -> None:
 
 # limit_probes' allowUnresolved rows (xx.hocon#143): V, lookups and weight as
 # the reference model counts them. An unresolved field keeps every entry of
-# its stack, and a list holding an unresolved item does not end the walk.
+# its stack, and a list holding an unresolved item does not end the walk. The
+# ring_str rows moved in round 3 (xx.hocon#150): a kept concatenation used as
+# a piece is flattened into the enclosing one (§8.2); no outcome changed.
 _UNRESOLVED_ROWS = [
-    ("ring_str_unresolved8", 8, "${?a%}${?a%}x${missing}", 65, 30, 300_634, "loads"),
-    ("ring_str_unresolved10", 10, "${?a%}${?a%}x${missing}", 81, 34, 1_185_360, "limit"),
-    ("ring_str_unresolved12", 12, "${?a%}${?a%}x${missing}", 97, 34, 1_180_456, "limit"),
-    ("ring_str_unresolved16", 16, "${?a%}${?a%}x${missing}", 129, 35, 1_572_775, "limit"),
+    ("ring_str_unresolved8", 8, "${?a%}${?a%}x${missing}", 65, 30, 201_300, "loads"),
+    ("ring_str_unresolved10", 10, "${?a%}${?a%}x${missing}", 81, 35, 1_055_183, "limit"),
+    ("ring_str_unresolved12", 12, "${?a%}${?a%}x${missing}", 97, 35, 1_049_687, "limit"),
+    ("ring_str_unresolved16", 16, "${?a%}${?a%}x${missing}", 129, 36, 1_572_865, "limit"),
     ("ring_arr_unresolved8", 8, "[${?a%}, ${?a%}, ${missing}]", 65, 35, 63_679, "loads"),
     ("ring_arr_unresolved12", 12, "[${?a%}, ${?a%}, ${missing}]", 97, 45, 1_019_403, "limit"),
 ]

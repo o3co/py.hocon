@@ -283,8 +283,8 @@ class SubstitutionResolver:
         hit = self.memo.concat(key)
         if hit is not None:
             return hit
-        resolved: list[Val] = []
-        unresolved: Unresolved | None = None
+        pieces: list[Val] = []
+        kept = False
         for p in c.pieces:
             if isinstance(p, Subst):
                 r = self._resolve_subst(p, view, None)
@@ -293,29 +293,37 @@ class SubstitutionResolver:
             if isinstance(r, Missing):  # §1.3: an omitted optional piece
                 continue
             if isinstance(r, Unresolved):
-                # allow_unresolved: the concatenation stays unresolved, but the
-                # other pieces are still resolved, so a cycle in them aborts,
-                # and they are still joined below, so a type error between two
-                # known pieces raises (Lightbend leaves the reference as an
-                # unjoinable piece and joins the rest).
-                unresolved = unresolved or r
-            resolved.append(r)
+                # allow_unresolved (§8.2): a piece kept unresolved (a
+                # substitution, a kept stack or a kept concatenation) keeps
+                # the concatenation. A kept concatenation is flattened into
+                # this one, as Lightbend flattens nested concatenations: its
+                # known pieces meet their new neighbours. The other pieces
+                # are still resolved, so a cycle in them aborts.
+                kept = True
+                if r.pieces is not None:
+                    pieces.extend(r.pieces)
+                    continue
+            pieces.append(r)
         result: Result = MISSING  # every piece omitted
-        if resolved:
-            if unresolved is None:  # §10.3: charged before the join
-                self.limits.joined(resolved, c)
-            joined = consolidate(resolved, at_parse=False, line=c.line, col=c.col)
-            if unresolved is not None:
-                # Kept, not joined: weighed by its pieces when a lookup
-                # returns it (§10.3).
-                kept = Unresolved(c, joined)
-                self.limits.kept(kept, resolved)
-                return kept
+        if pieces:
+            if kept:
+                # Kept, not joined: it weighs 1 + each piece it keeps, each
+                # resolved piece on its own, when a lookup returns it, and
+                # nothing is charged at a join (§10.3). Adjacent known pieces
+                # are still joined, only to raise a type error among them
+                # (E12); the joined values are dropped.
+                run: list[Val] = []
+                for x in [*pieces, None]:
+                    if x is None or isinstance(x, Unresolved):
+                        if len(run) > 1:
+                            consolidate(run, at_parse=False, line=c.line, col=c.col)
+                        run = []
+                    else:
+                        run.append(x)
+                return Unresolved(c, pieces)
+            self.limits.joined(pieces, c)  # §10.3: charged before the join
+            joined = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
             if len(joined) != 1:
-                if self.allow_unresolved:
-                    # An unresolved object next to a list cannot be joined
-                    # yet. A type mismatch already known still raised above.
-                    return Unresolved(c, joined)
                 raise ResolveError("internal: concatenation did not join", "", c.line, c.col)
             result = joined[0]
         hit = self.memo.concat(key)  # first completed result wins

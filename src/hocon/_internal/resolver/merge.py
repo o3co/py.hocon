@@ -315,14 +315,23 @@ def is_whitespace_string(v: Val) -> bool:
 
 
 def _numeric_obj_to_list(o: Obj) -> Lst | None:
-    """S15.3–S15.5 numeric-key conversion of a resolved object: the values of
-    the canonical non-negative integer keys, in key order. None when no key is
-    eligible (an empty object included)."""
+    """S15.3–S15.5 numeric-key conversion of an object resolved as far as it
+    goes: the values of the canonical non-negative integer keys, in key order.
+    None when no key is eligible (an empty object included). Under
+    ``allow_unresolved`` a value may be kept unresolved (§8.2); it stays so as
+    the item, and a field that kept several entries becomes one unresolved
+    item holding them."""
     eligible: list[tuple[int, Val]] = []
     for k, s in o.fields.items():
         # The length check comes first: int() refuses very long digit strings.
         if len(k) <= _I32_DIGITS and _CANONICAL_INT.fullmatch(k) and int(k) <= _I32_MAX:
-            eligible.append((int(k), s.stack[0]))
+            st = s.stack
+            if len(st) == 1:
+                item = st[0]
+            else:
+                top = next((x for x in st if isinstance(x, Unresolved)), None)
+                item = Unresolved(top.value if top is not None else None, stack=list(st))
+            eligible.append((int(k), item))
     if not eligible:
         return None
     eligible.sort(key=lambda kv: kv[0])
@@ -348,9 +357,13 @@ def join(
     """§1.3: join the last built piece with ``right``, in place.
 
     ``at_parse`` is True for the parse-time consolidation of §1.4. A side that
-    is still a substitution (or an unresolved object that would need the list
-    conversion) is then left as a separate piece, and the concatenation joins
-    it once resolved.
+    is still a substitution (or an object holding one, which would need the
+    list conversion) is then left as a separate piece, and the concatenation
+    joins it once resolved. When resolving, only a value kept unresolved
+    (§8.2: an unresolved substitution, a kept stack or a kept concatenation)
+    is left apart: an object or a list that merely holds one is joined as
+    any other (rule 0 first), so an object next to a list is a type error
+    under ``allow_unresolved`` too (dr49, Lightbend's WrongType).
     """
     left = builder[-1]
     if isinstance(left, (Subst, Concat, Unresolved)) or isinstance(
@@ -360,7 +373,7 @@ def join(
         return
     # Rule 0: an object next to a list is first converted to a list.
     if isinstance(left, Obj) and isinstance(right, Lst):
-        if not is_resolved(left):
+        if at_parse and not is_resolved(left):
             builder.append(right)
             return
         converted = _numeric_obj_to_list(left)
@@ -368,7 +381,7 @@ def join(
             raise _same_kind_error(left, right, line, col)
         left = converted
     elif isinstance(left, Lst) and isinstance(right, Obj):
-        if not is_resolved(right):
+        if at_parse and not is_resolved(right):
             builder.append(right)
             return
         converted = _numeric_obj_to_list(right)
@@ -417,16 +430,13 @@ def consolidate(
     pieces: list[Val], *, at_parse: bool, line: int = 0, col: int = 0
 ) -> list[Val]:
     """§1.3 / §1.4: join ``pieces`` left to right (nested concatenations are
-    flattened first). One value remains unless a piece is still unresolved."""
+    flattened first). One value remains unless a piece is still unresolved.
+    A kept concatenation (§8.2) never reaches here as a piece: the resolver
+    flattens it into the enclosing one first."""
     out: list[Val] = []
     own: Overlay | None = None  # an overlay this call made (resolve time)
     for p in pieces:
-        if isinstance(p, Concat):
-            flat = p.pieces
-        elif isinstance(p, Unresolved) and p.pieces is not None:
-            flat = p.pieces  # a partial concatenation substituted in
-        else:
-            flat = [p]
+        flat = p.pieces if isinstance(p, Concat) else [p]
         for q in flat:
             if not out:
                 out.append(q)
