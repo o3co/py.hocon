@@ -93,7 +93,7 @@ def fallback(
 def _flagged(t: Obj) -> Obj:
     """``t`` with the flag set (F6)."""
     if isinstance(t, Overlay):
-        return Overlay(list(t.layers), True)
+        return Overlay(t.layers, True)
     return Obj(t.fields, True, frozen=t.frozen)
 
 
@@ -160,14 +160,18 @@ class Overlay(Obj):
     The flag is the bottom layer's (F5), unless set (F6).
     """
 
-    __slots__ = ("_cache", "_keys", "_kref", "_set_flag", "layers")
+    __slots__ = ("_cache", "_index", "_keys", "_kref", "_set_flag", "layers")
 
-    def __init__(self, layers: list[Obj], flag: bool | None = None) -> None:
+    def __init__(self, layers: Iterable[Obj], flag: bool | None = None) -> None:
         super().__init__(None)
         self._fields = None  # built on first iteration
-        self.layers = layers
+        # A deque: ``consolidate`` adds layers on top one by one (push_top).
+        self.layers: deque[Obj] = deque(layers)
         self._set_flag = flag
         self._cache: dict[str, Slot | None] = {}
+        # §10.2: every layer's slots by key, top layer first, listed once
+        # when the whole field map is built (``fields``).
+        self._index: dict[str, list[Slot]] | None = None
         # §10.2 item 6: the key list, once listed; or, for an overlay that an
         # outer one walked first, its keys as a prefix of the outer list.
         self._keys: list[str] | None = None
@@ -175,6 +179,7 @@ class Overlay(Obj):
 
     def _changed(self) -> None:
         self._cache = {}
+        self._index = None
         self._fields = None
         self._res = self._car = None
         self._keys = self._carl = self._kref = None
@@ -193,7 +198,7 @@ class Overlay(Obj):
     def push_top(self, layer: Obj) -> None:
         """Add a top layer. Only while the concatenation that made this
         overlay still owns it (``consolidate``)."""
-        self.layers.insert(0, layer)
+        self.layers.appendleft(layer)
         self._changed()
 
     def get_field(self, k: str) -> Slot | None:
@@ -201,6 +206,19 @@ class Overlay(Obj):
             return self._fields.get(k)
         if k in self._cache:
             return self._cache[k]
+        found: Iterable[Slot]
+        if self._index is not None:
+            found = self._index.get(k, ())
+        else:
+            found = (f for f in (layer.get_field(k) for layer in self.layers) if f is not None)
+        r = self._fold(k, found)
+        self._cache[k] = r
+        return r
+
+    def _fold(self, k: str, found: Iterable[Slot]) -> Slot | None:
+        """Fold the slots ``found`` for ``k``, top layer first. ``found`` is
+        lazy when it asks each layer, so the fold stops asking at the first
+        stack that ignores fallbacks."""
         first: Slot | None = None
         st: Stack = []
         # §10.2 item 9: every entry folded so far, by identity, and whether a
@@ -208,10 +226,7 @@ class Overlay(Obj):
         seen: dict[int, Val] = {}
         kept = False
         owned = False
-        for layer in self.layers:
-            f = layer.get_field(k)
-            if f is None:
-                continue
+        for f in found:
             fs = f.stack
             if first is None:
                 first, st = f, fs
@@ -229,9 +244,22 @@ class Overlay(Obj):
             kept = kept or any(isinstance(x, Unresolved) for x in fs)
             if stack_ignores_fallbacks(st):
                 break
-        r = None if first is None else first if not owned else Slot(k, st, first.path, True)
-        self._cache[k] = r
-        return r
+        return None if first is None else first if not owned else Slot(k, st, first.path, True)
+
+    def _slots_by_key(self) -> dict[str, list[Slot]]:
+        """Every layer's own slots by key, top layer first: one pass over
+        each layer's own keys, so building the field map costs the layers'
+        key count, not keys × layers (py.hocon#88). A layer is asked only for
+        a key it has, so no layer records a miss."""
+        if self._index is None:
+            index: dict[str, list[Slot]] = {}
+            for layer in self.layers:
+                for k in layer.field_keys():
+                    f = layer.get_field(k)
+                    if f is not None:
+                        index.setdefault(k, []).append(f)
+            self._index = index
+        return self._index
 
     def field_keys(self) -> list[str]:
         """Bottom layer first, so existing keys keep their position (F5).
@@ -287,12 +315,14 @@ class Overlay(Obj):
     @property
     def fields(self) -> dict[str, Slot]:
         if self._fields is None:
+            self._slots_by_key()
             fields: dict[str, Slot] = {}
             for k in self.field_keys():
                 s = self.get_field(k)
                 assert s is not None
                 fields[k] = s
             self._fields = fields
+            self._index = None  # get_field reads the field map from now on
         return self._fields
 
     def unresolved_keys(self) -> Iterator[str]:

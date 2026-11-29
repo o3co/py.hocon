@@ -56,25 +56,29 @@ class Substituted(Obj):
         if k in self._cache:
             return self._cache[k]
         f = self.base.get_field(k)
-        if f is not None:
-            top = f.stack[0]
-            if len(f.stack) == 1 and isinstance(top, Obj):
-                # A child object goes through the same rule (flags cleared, or
-                # deferred below it), unless it is unresolved and clean.
-                if isinstance(top, Substituted):
-                    pass  # already rewritten: nothing left to clear or defer
-                elif top.is_resolved() or carries_stack(f.stack):
-                    inner = Substituted(top, self.subst, (*self.path, k))
-                    f = Slot(k, [inner], f.path, f.synth, f.origin)
-            elif carries_stack(f.stack):
-                # Any other child that carries ignored fallbacks is replaced by
-                # a reference to the same path, resolved later like any other.
-                # Its marker is the document reference at the root of the
-                # creation chain with its path, not the new instance (§6.1, J8).
-                s = self.subst
-                root = s if s.root is None else s.root
-                ref = Subst((*self.path, k), s.optional, s.prefix_len, False, s.line, s.col, root)
-                f = Slot(k, [ref], f.path, True)
+        if f is None:
+            # A miss is not recorded: the base answers it again, from its own
+            # cache. One entry per missing key in every wrapper grew as keys ×
+            # wrappers (py.hocon#88).
+            return None
+        top = f.stack[0]
+        if len(f.stack) == 1 and isinstance(top, Obj):
+            # A child object goes through the same rule (flags cleared, or
+            # deferred below it), unless it is unresolved and clean.
+            if isinstance(top, Substituted):
+                pass  # already rewritten: nothing left to clear or defer
+            elif top.is_resolved() or carries_stack(f.stack):
+                inner = Substituted(top, self.subst, (*self.path, k))
+                f = Slot(k, [inner], f.path, f.synth, f.origin)
+        elif carries_stack(f.stack):
+            # Any other child that carries ignored fallbacks is replaced by
+            # a reference to the same path, resolved later like any other.
+            # Its marker is the document reference at the root of the
+            # creation chain with its path, not the new instance (§6.1, J8).
+            s = self.subst
+            root = s if s.root is None else s.root
+            ref = Subst((*self.path, k), s.optional, s.prefix_len, False, s.line, s.col, root)
+            f = Slot(k, [ref], f.path, True)
         self._cache[k] = f
         return f
 
