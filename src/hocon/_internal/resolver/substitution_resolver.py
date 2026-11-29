@@ -296,8 +296,10 @@ class SubstitutionResolver:
         # Record it where _value_of looks (the second descent's own memo
         # during J7's), or each step of a deep path re-walks every level
         # below it (O(n^2) or worse for one reader of an n-level path).
-        st = self._stack_of(slot, view)
-        if not isinstance(st, Empty):
+        # Keyed on the slot's own stack, as _value_of reads it when the view
+        # does not map the slot (a mapped one is a different walk).
+        st = slot.stack
+        if self._stack_of(slot, view) is st:
             key = (slot, id(st), view.below(slot.path), rest)
             if self.raw:
                 self.memo.put_raw_stack(key, st, r)
@@ -349,12 +351,17 @@ class SubstitutionResolver:
                         run = []
                     else:
                         run.append(x)
-                return Unresolved(c, pieces)
-            self.limits.joined(pieces, c)  # §10.3: charged before the join
-            joined = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
-            if len(joined) != 1:
-                raise ResolveError("internal: concatenation did not join", "", c.line, c.col)
-            result = joined[0]
+                # Memoized like any other result (§5.2), so a second reader
+                # does not look its pieces up again (§10.3 counts lookups).
+                result = Unresolved(c, pieces)
+            else:
+                self.limits.joined(pieces, c)  # §10.3: charged before the join
+                joined = consolidate(pieces, at_parse=False, line=c.line, col=c.col)
+                if len(joined) != 1:
+                    raise ResolveError(
+                        "internal: concatenation did not join", "", c.line, c.col
+                    )
+                result = joined[0]
         hit = self.memo.concat(key)  # first completed result wins
         if hit is not None:
             return hit

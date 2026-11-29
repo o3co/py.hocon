@@ -563,7 +563,7 @@ def freeze(v: Val) -> None:
                 continue
             x.frozen = True
             x._res = x._car = None  # anything computed while it could still change
-            x._unres = None
+            x._unres = x._carl = None
             for s in x.fields.values():
                 if type(s.stack) is not list:
                     s.stack = list(s.stack)

@@ -424,3 +424,31 @@ def test_with_fallback_counts_the_combined_root() -> None:
         recv.with_fallback(hocon.parse(f"big = {ten}")).resolve(use_system_environment=False)
     combined = recv.with_fallback(hocon.parse(f"more = {ten}"))
     assert combined.resolve(use_system_environment=False).to_object()["t"] == [{}]
+
+
+@pytest.mark.parametrize(
+    ("doc", "lookups", "weight"),
+    [
+        (
+            _REGION % "${a}, ${c}"
+            + "c = [${?U}${?U}${U}]\nc = ${?c}\na = ${?b}1\nb = ${?c}\nb = ${?U}\n",
+            9,
+            51,
+        ),
+        (
+            "r = ${?t}\nt = [${?r}, x${b}, ${a}]\nb = ${?b}\n"
+            + "a = ${?a}${?c}${c}x1\nb = ${U}\na = ${a}\n",
+            8,
+            24,
+        ),
+    ],
+)
+def test_a_kept_concatenation_is_memoized_like_any_result(
+    doc: str, lookups: int, weight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # §5.2: a concatenation kept unresolved (§8.2) is memoized, so a second
+    # reader does not look its pieces up again. The counts are the reference
+    # model's (round 3); without the memo py counted 11 and 9 lookups.
+    seen = _record_limits(monkeypatch)
+    _partial(doc)
+    assert (seen[-1]._lookups, seen[-1]._weight) == (lookups, weight)
