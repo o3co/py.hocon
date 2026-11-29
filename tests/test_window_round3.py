@@ -26,7 +26,7 @@ import pytest
 
 import hocon
 from hocon import ParseError, ResolveError
-from hocon._internal.resolver import merge, structure_builder
+from hocon._internal.resolver import limits, merge, structure_builder
 from hocon._internal.resolver.convert import to_hocon
 from hocon._internal.resolver.substituted import Substituted
 from hocon._internal.resolver.substitution_resolver import SubstitutionResolver
@@ -621,3 +621,43 @@ def test_getter_contract_on_kept_values() -> None:
         "missing",
         "NotResolved",  # the kept ${U} on top is not an object
     ]
+
+
+def test_a_joined_list_keeping_an_unresolved_item_is_kept_per_copy() -> None:
+    # §10.2 item 9: a list built while resolving is inert only when resolved.
+    # [${m}] [1] joins at resolve time into a list that keeps ${m}, a kept
+    # form, so both copies of ${t} stay (weight 12, as the reference model);
+    # treated as inert, one copy was dropped (weight 9).
+    tree = _tree("s = [${m}]\nt = ${s} [1]\na = ${t}\na = ${t}\n")
+    opts = ResolveOptions(env={}, use_system_environment=False, allow_unresolved=True)
+    root = SubstitutionResolver(tree, opts).resolve()
+    assert isinstance(root, Obj)
+    st = root.fields["a"].stack
+    assert len(st) == 2 and all(isinstance(x, Lst) and len(x.items) == 2 for x in st)
+    assert limits.Limits((tree,))._written_weight(root) == 12
+
+
+def test_inertness_of_a_deep_object_needs_no_recursion() -> None:
+    # Obj.inert walks nested objects with its own stack: a value nested past
+    # the interpreter's limit is answered, not a RecursionError.
+    v: Obj = Obj({"x": Slot("x", [Scalar("1", "number", False)], ("x",))})
+    for _ in range(5000):
+        v = Obj({"k": Slot("k", [v], ("k",))})
+    assert v.inert() is True
+    w: Obj = Obj({"x": Slot("x", [Subst(("u",), True)], ("x",))})
+    for _ in range(5000):
+        w = Obj({"k": Slot("k", [w], ("k",))})
+    assert w.inert() is False
+
+
+def test_inertness_reuses_answers_within_and_across_calls() -> None:
+    # An unfrozen object met twice in one walk is answered once; a frozen
+    # object's answer is kept and answers a later call.
+    shared = Obj({"x": Slot("x", [Scalar("1", "number", False)], ("x",))}, frozen=False)
+    parent = Obj({"a": Slot("a", [shared], ("a",)), "b": Slot("b", [shared], ("b",))})
+    assert parent.inert() is True and shared._inert is None  # not kept: not frozen
+    bad = Obj({"x": Slot("x", [Subst(("u",), True)], ("x",))})
+    assert bad.inert() is False and bad._inert is False  # kept: frozen
+    one = Scalar("1", "number", False)
+    holder = Obj({"a": Slot("a", [bad], ("a",)), "b": Slot("b", [one], ("b",))})
+    assert holder.inert() is False

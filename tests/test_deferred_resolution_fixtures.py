@@ -461,7 +461,7 @@ def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> None:
             assert isinstance(err, NotResolvedError), where
         else:
             assert not isinstance(err, NotResolvedError), where
-            assert "path not found" not in str(err), where
+            assert str(err).startswith("expected scalar at "), where
         return
     if "expectString" in g:
         assert cfg.get_string(path) == g["expectString"], f"{stem}: getter {path!r}"

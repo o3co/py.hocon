@@ -138,7 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     raises `NotResolvedError`. A path passes through the top object of a kept
     stack where that key ignores fallbacks (`b = {y = ${a.y}} ${U}` /
     `b.y = 1`: `get_int("b.y")` is 1) and raises `NotResolvedError` where it
-    does not; a path below a scalar or a list is a type error;
+    does not; a path below a scalar or a list is a type error. Only the
+    scalar getters follow this: `get`, `[]`, `in`, `get_value`, `get_config`
+    and `has` still treat any path into a value kept unresolved as not
+    resolved, and a resolved Config still reports a path below a scalar as
+    not found;
   - a concatenation with a field that keeps a list over an unresolved entry
     stays unresolved (`a = [1]`, `a = [${U}]`, `b = ${a} [2]`; before, a
     "cannot concatenate scalar with array" error);

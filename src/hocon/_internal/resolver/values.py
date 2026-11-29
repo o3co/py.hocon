@@ -267,18 +267,54 @@ class Obj:
     def inert(self) -> bool:
         """§10.2 item 9: every entry of every field is inert (see
         :func:`is_inert`). Kept only once frozen: the parser still writes into
-        its objects in place (item 8)."""
-        if self._inert is not None and self.frozen:
-            return self._inert
-        ok = True
+        its objects in place (item 8). Walked without recursion, so a deeply
+        nested value does not reach the interpreter's limit here."""
+        known = self._known_inert()
+        if known is not None:
+            return known
+        # (object, its entries not yet looked at, the nested object waited on)
+        frames: list[tuple[Obj, Iterator[Val], Obj | None]] = [(self, self._entries(), None)]
+        done: dict[int, bool] = {}  # by id: every object it names is held by a frame
+        verdict = True
+        while frames:
+            o, entries, waited = frames.pop()
+            ok = True
+            if waited is not None:
+                ok = done[id(waited)]
+            descend: Obj | None = None
+            if ok:
+                for e in entries:
+                    if isinstance(e, Obj):
+                        sub = e._known_inert()
+                        if sub is None:
+                            sub = done.get(id(e))
+                        if sub is None:
+                            descend = e
+                            break
+                        if not sub:
+                            ok = False
+                            break
+                    elif not is_inert(e):
+                        ok = False
+                        break
+            if descend is not None:
+                frames.append((o, entries, descend))
+                frames.append((descend, descend._entries(), None))
+                continue
+            done[id(o)] = ok
+            if o.frozen:
+                o._inert = ok
+            verdict = ok
+        return verdict
+
+    def _known_inert(self) -> bool | None:
+        return self._inert if self._inert is not None and self.frozen else None
+
+    def _entries(self) -> Iterator[Val]:
         for k in self.field_keys():
             s = self.get_field(k)
-            if s is not None and not all(is_inert(e) for e in s.stack):
-                ok = False
-                break
-        if self.frozen:
-            self._inert = ok
-        return ok
+            if s is not None:
+                yield from s.stack
 
     def carrying(self) -> Iterator[str]:
         """The keys whose stack carries ignored fallbacks (§5.5). A plain

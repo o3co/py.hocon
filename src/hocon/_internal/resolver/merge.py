@@ -178,6 +178,7 @@ class Overlay(Obj):
         self._fields = None
         self._res = self._car = None
         self._keys = self._carl = self._kref = None
+        self._inert = None
 
     @property
     def flag(self) -> bool:
