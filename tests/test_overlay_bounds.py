@@ -87,6 +87,41 @@ def test_the_same_wide_object_joined_n_times_asks_the_top_layer_only(
     assert large < 3 * small, (small, large)
 
 
+@pytest.mark.parametrize("allow_unresolved", [False, True], ids=["strict", "allow-unresolved"])
+def test_a_wide_nested_overlay_is_not_asked_for_keys_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, allow_unresolved: bool
+) -> None:
+    # `x = ${p} ${x} ${o} [1]`: the earlier x is an overlay of N copies of o
+    # (N keys), and p's N/2 keys are disjoint from them. Asking that overlay
+    # for p's keys is a miss it answers by scanning its N layers: N x N
+    # lookups (py.hocon#88 review). A layer is asked only for keys it has.
+    calls = [0]
+    orig = Substituted.get_field
+
+    def counted(self: Substituted, k: str) -> Slot | None:
+        calls[0] += 1
+        return orig(self, k)
+
+    monkeypatch.setattr(Substituted, "get_field", counted)
+
+    def count(n: int) -> int:
+        calls[0] = 0
+        o = "o = {" + ", ".join(f"{i} = {i}" for i in range(n)) + "}\n"
+        x = "x = " + " ".join(["${o}"] * n) + "\n"
+        p = "p = {" + ", ".join(f"{n + i} = {i}" for i in range(n // 2)) + "}\n"
+        text = o + x + p + "x = ${p} ${x} ${o} [1]"
+        text += (" ${missing}" if allow_unresolved else "") + "\n"
+        cfg = hocon.parse(text, env={}, resolve_substitutions=False)
+        cfg = cfg.resolve(allow_unresolved=allow_unresolved, use_system_environment=False)
+        if not allow_unresolved:
+            assert cfg.get_list("x") == [*range(n), *range(n // 2), 1]
+        return calls[0]
+
+    small, large = count(150), count(300)
+    assert small > 0
+    assert large < 3 * small, (small, large)
+
+
 def test_a_shared_key_nests_as_deep_as_before() -> None:
     # Each object shares the key k, whose objects fold into a chain of nested
     # overlays, one per object. A lookup through the chain costs one frame

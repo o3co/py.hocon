@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from typing import cast
 
 from ...errors import ResolveError
@@ -247,18 +247,33 @@ class Overlay(Obj):
     def _slots_by_key(self) -> dict[str, list[Slot]]:
         """Every layer's slots by key, top layer first, for ``fields`` to fold
         each key from (py.hocon#88). One pass down the layers: each layer is
-        asked only for the keys still open there, by walking whichever is
-        smaller, its own keys or the open ones. A key closes when its first
-        slot's stack ignores fallbacks, where :meth:`get_field`'s fold stops
-        too. So N layers with one key each cost N lookups, not N x N, and N
-        layers with the same N keys cost N, as the lazy fold does."""
+        asked only for the keys it has that are still open, by walking
+        whichever is smaller, its own keys or the open ones (kept to the
+        layer's keys, so no layer is asked for a key it lacks, a miss that a
+        nested overlay answers by scanning its layers). A key closes when its
+        first slot's stack ignores fallbacks, where :meth:`get_field`'s fold
+        stops too. So N layers with one key each cost N lookups, not N x N,
+        and N layers with the same N keys cost N, as the lazy fold does."""
         if self._index is None:
             index: dict[str, list[Slot]] = {}
             open_keys = set(self.field_keys())
+            # A layer's key set, per object (a §5.5 wrapper has exactly its
+            # base's keys, so the wrappers of one object share it).
+            key_sets: dict[int, Container[str]] = {}
             for layer in self.layers:
                 if not open_keys:
                     break
-                keys = layer.field_keys() if layer.nkeys() <= len(open_keys) else list(open_keys)
+                if layer.nkeys() <= len(open_keys):
+                    keys: Iterable[str] = layer.field_keys()
+                else:
+                    base = layer
+                    while isinstance(base, Substituted):
+                        base = base.base
+                    own = key_sets.get(id(base))
+                    if own is None:
+                        own = base._fields if base._fields is not None else set(base.field_keys())
+                        key_sets[id(base)] = own
+                    keys = [k for k in open_keys if k in own]
                 for k in keys:
                     if k not in open_keys:
                         continue
