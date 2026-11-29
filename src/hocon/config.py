@@ -566,7 +566,7 @@ class Config(Mapping[str, Any]):
             # The getters' contract (probe_scalar): a path below a kept stack
             # reaches a scalar through its top object, as Lightbend's getter
             # does (py.hocon#89). Anything else keeps the checks below.
-            kind, scalar = probe_scalar(self._pending, _split_config_path(path))
+            kind, scalar = self._probe(path)
             if kind == "value":
                 assert scalar is not None
                 return decode_node(scalar, cls, path)
@@ -690,12 +690,18 @@ class Config(Mapping[str, Any]):
             cur = val
         return val_contains_placeholders(cur)
 
+    def _probe(self, path: str) -> tuple[str, HoconScalar | None]:
+        """The getters' contract on an unresolved Config (probe_scalar), for
+        the getters and for decode alike."""
+        assert self._pending is not None
+        return probe_scalar(self._pending, _split_config_path(path))
+
     def _require_scalar(self, path: str) -> HoconScalar:
         if not self._resolved and self._pending is not None:
             # An unresolved Config: the getter contract of probe_scalar (a
             # kept stack with an object on top is a TypeError, a path passes
             # through its top object only where the key ignores fallbacks).
-            kind, found = probe_scalar(self._pending, _split_config_path(path))
+            kind, found = self._probe(path)
             if kind == "value":
                 assert found is not None
                 return found
