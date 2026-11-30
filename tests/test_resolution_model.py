@@ -3,11 +3,10 @@
 The ``resolution-model/`` fixture group covers the hermetic cases. This file
 holds what a fixture cannot:
 
-- **§6.3 interim values.** Until window step (b) adds E23 rule 1, a cycle is
-  broken by the innermost active substitution (Lightbend's rule). The spec
-  pins the interim value of each #128 row; every implementation must give
-  exactly these. The E23 final values are strict xfails, so step (b) turns
-  them into failures to flip.
+- **§6.3 E23 rule 1.** The values of the #128 rows, which every
+  implementation must give exactly (§6.3's table), and the two kinds of
+  break rule 1 tells apart: a self re-entry, caught by its own optional
+  frame, and a re-entry caught further out than the closing frame.
 - **Environment cases.** The ``resolution-model/`` group is hermetic, so the
   own-path environment fallback (§4.4) and J5 are checked here. Values are
   the reference model's (``generate/reference-model``, window corpus).
@@ -32,27 +31,27 @@ def _resolve(src: str, env: dict[str, str] | None = None) -> Any:
 
 ERR = "ERR"
 
-# (zig-hocon row, source, interim value, E23 final value) — resolution-model
-# §6.3 "Pinned interim values". The rows' text is the zig-hocon conformance
-# suite's (plus-equals-field-separator/…, self-referential-examples/…).
-_INTERIM_ROWS: list[tuple[str, str, Any, Any]] = [
-    ("024", "e += ${?c}\ne += ${?c}\nc = ${e}", ERR, {"e": [[]], "c": []}),
-    ("025", "c = ${e}\ne += ${?c}\ne += ${?c}", ERR, {"e": [[]], "c": []}),
-    ("026", "a += ${?b}\nb += ${?a}", {"a": [[]], "b": []}, {"a": [[]], "b": []}),
-    ("027", "b += ${?a}\na += ${?b}", {"b": [[]], "a": []}, {"b": [[]], "a": []}),
-    ("039", "v { x = ${?r} }\nr = ${v}", ERR, {"v": {}, "r": {}}),
-    ("045", "d = yes${?c}\nc = ${d}", ERR, {"d": "yes", "c": "yes"}),
-    ("046", "e += ${?c}\nc = ${e}", ERR, {"e": [], "c": []}),
-    ("057", "b = [${?a}]\na = [${?b}]", {"b": [[]], "a": []}, {"b": [[]], "a": []}),
-    ("063", "d = [${?c}]\nc = ${?d}", {"d": []}, {"d": []}),
-    ("064", "c = ${?d}\nd = [${?c}]", {"c": [], "d": []}, {"c": [], "d": []}),
-    ("065", "e = x${?c}\ne = ${e}y${?c}\nc = ${e}", ERR, {"e": "xyx", "c": "x"}),
-    ("066", "c = ${e}\ne = x${?c}\ne = ${e}y${?c}", ERR, {"e": "xyx", "c": "x"}),
+# (zig-hocon row, source, value) — resolution-model §6.3 "Values of the #128
+# rows". The rows' text is the zig-hocon conformance suite's
+# (plus-equals-field-separator/…, self-referential-examples/…).
+_E23_ROWS: list[tuple[str, str, Any]] = [
+    ("024", "e += ${?c}\ne += ${?c}\nc = ${e}", {"e": [[]], "c": []}),
+    ("025", "c = ${e}\ne += ${?c}\ne += ${?c}", {"e": [[]], "c": []}),
+    ("026", "a += ${?b}\nb += ${?a}", {"a": [[]], "b": []}),
+    ("027", "b += ${?a}\na += ${?b}", {"b": [[]], "a": []}),
+    ("039", "v { x = ${?r} }\nr = ${v}", {"v": {}, "r": {}}),
+    ("045", "d = yes${?c}\nc = ${d}", {"d": "yes", "c": "yes"}),
+    ("046", "e += ${?c}\nc = ${e}", {"e": [], "c": []}),
+    ("057", "b = [${?a}]\na = [${?b}]", {"b": [[]], "a": []}),
+    ("063", "d = [${?c}]\nc = ${?d}", {"d": []}),
+    ("064", "c = ${?d}\nd = [${?c}]", {"c": [], "d": []}),
+    ("065", "e = x${?c}\ne = ${e}y${?c}\nc = ${e}", {"e": "xyx", "c": "x"}),
+    ("066", "c = ${e}\ne = x${?c}\ne = ${e}y${?c}", {"e": "xyx", "c": "x"}),
     # #127 rows 022 / 023 need no cycle break in this model.
-    ("022", "b.c += ${y}\nb.c += 2\ny = [1, ${?b}]", {"b": {"c": [[1], 2]}, "y": [1]}, None),
-    ("023", "y = [1, ${?b}]\nb.c += ${y}\nb.c += 2", {"b": {"c": [[1], 2]}, "y": [1]}, None),
-    # rv121 (resolution-model/rv121-e23-x5-pending-step-b): E23's own example.
-    ("rv121", "a = ${?b} {y = 1}\nb = ${a.y}", ERR, {"a": {"y": 1}, "b": 1}),
+    ("022", "b.c += ${y}\nb.c += 2\ny = [1, ${?b}]", {"b": {"c": [[1], 2]}, "y": [1]}),
+    ("023", "y = [1, ${?b}]\nb.c += ${y}\nb.c += 2", {"b": {"c": [[1], 2]}, "y": [1]}),
+    # rv121 (resolution-model/rv121-e23-x5): E23's own example.
+    ("rv121", "a = ${?b} {y = 1}\nb = ${a.y}", {"a": {"y": 1}, "b": 1}),
 ]
 
 
@@ -63,28 +62,33 @@ def _outcome(src: str) -> Any:
         return ERR
 
 
-@pytest.mark.parametrize("src,interim", [pytest.param(s, i, id=r) for r, s, i, _ in _INTERIM_ROWS])
-def test_interim_value(src: str, interim: Any) -> None:
-    assert _outcome(src) == interim
+@pytest.mark.parametrize("src,want", [pytest.param(s, w, id=r) for r, s, w in _E23_ROWS])
+def test_e23_row_value(src: str, want: Any) -> None:
+    assert _outcome(src) == want
 
 
-@pytest.mark.parametrize(
-    "src,final",
-    [
-        pytest.param(
-            s,
-            f,
-            id=r,
-            marks=pytest.mark.xfail(
-                strict=True, reason="pending step (b), E23 rule 1 (resolution-model §6.3)"
-            ),
-        )
-        for r, s, i, f in _INTERIM_ROWS
-        if f is not None and f != i
-    ],
-)
-def test_e23_final_value(src: str, final: Any) -> None:
-    assert _outcome(src) == final
+def test_self_reentry_is_caught_by_its_own_frame() -> None:
+    # §6.3 / §10.3's examples: each ${?…} meets its own marker with no frame
+    # between, a one-member cycle, so it is missing where it is written.
+    src = "x = ${?x}\na = [${?a}, ${?a}]\nb = { c = ${?b} }"
+    assert _resolve(src) == {"a": [], "b": {}}
+
+
+def test_reentry_passes_a_required_closing_frame_to_an_optional_further_out() -> None:
+    # rv121: resolving `a` reaches ${?b}, then b's ${a.y}, which re-enters
+    # `a`. The closing ${a.y} is required, so the re-entry goes out to ${?b},
+    # the first optional on the cycle, which is dropped: a = {y = 1}.
+    assert _resolve("a = ${?b} {y = 1}\nb = ${a.y}") == {"a": {"y": 1}, "b": 1}
+    # With `b` first, b's ${a.y} is the outermost frame and the re-entered
+    # one; the closing frame is ${?b}, optional, so it catches (as Lightbend
+    # does): the same value.
+    assert _resolve("b = ${a.y}\na = ${?b} {y = 1}") == {"b": 1, "a": {"y": 1}}
+
+
+def test_a_cycle_with_no_optional_member_is_an_error() -> None:
+    # The error names the closing substitution, b's ${a}.
+    with pytest.raises(ResolveError, match=r"circular substitution: \$\{a\} is part of a cycle"):
+        _resolve("a = ${b}\nb = ${a}")
 
 
 # (case, source, env, value) — the window corpus' environment cases.

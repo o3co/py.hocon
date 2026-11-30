@@ -1,7 +1,7 @@
 """Phase 2: resolve the model tree, top down and lazily.
 
 xx.hocon ``docs/resolution-model.md`` §3 (walking stacks, lookup, restricted
-resolution), §6 (cycles, with the interim rule of §6.3) and §7.2 (lookup order
+resolution), §6 (cycles, with E23 rule 1 in §6.3) and §7.2 (lookup order
 and the environment). Views are in :mod:`.views`, the memo in :mod:`.memo`,
 and the merge rules in :mod:`.merge`; this module only decides *where* each of
 them is consulted and *what* is done with the answer.
@@ -52,18 +52,27 @@ from .views import ROOT_VIEW, Empty, Substitute, Substitutes, View, ViewKey
 __all__ = ["SubstitutionResolver"]
 
 class _ReEntry(Exception):
-    """§6.2: a re-entry, caught by the innermost active substitution frame
-    (§6.3). ``kind`` is ``"marker"`` for an active ``(Subst, View)`` needed
-    again (case a) and ``"empty"`` for a lookup that reached EMPTY (case b).
-    ``marker`` is, in case (a), the pair needed again (§10.3: when it is the
-    catching frame's own, the break is a self re-entry)."""
+    """§6.2: a re-entry, on its way out through the cycle's active
+    substitution frames (§6.3, E23 rule 1). ``kind`` is ``"marker"`` for an
+    active ``(Subst, View)`` needed again (case a) and ``"empty"`` for a
+    lookup that reached EMPTY (case b). ``marker`` is, in case (a), the pair
+    needed again; ``empty`` is, in case (b), the EMPTY reached (its ``owned``
+    substitutions are the frames that end the cycle). ``closing`` is the
+    innermost frame, the first to see it, and ``hops`` the frames it has
+    passed outward (§10.3: none, and its own marker, is a self re-entry)."""
 
     def __init__(
-        self, kind: Literal["marker", "empty"], marker: tuple[Hashable, ViewKey] | None = None
+        self,
+        kind: Literal["marker", "empty"],
+        marker: tuple[Hashable, ViewKey] | None = None,
+        empty: Empty | None = None,
     ) -> None:
         super().__init__(kind)
         self.kind = kind
         self.marker = marker
+        self.empty = empty
+        self.closing: Subst | None = None
+        self.hops = 0
 
 
 class _PeekGaveUp(Exception):  # noqa: N818 (internal signal, not an error)
@@ -529,9 +538,9 @@ class SubstitutionResolver:
 
     # ---------------------------------------------------------- §3.3 lookup
 
-    def _find(self, path: Path, view: View, s: Subst) -> tuple[Slot | None, bool]:
-        """``find(path, view)``: the leaf slot, or None. The flag is True when
-        the walk reached an EMPTY slot that counts as a re-entry (§4.4).
+    def _find(self, path: Path, view: View, s: Subst) -> tuple[Slot | None, Empty | None]:
+        """``find(path, view)``: the leaf slot, or None, and the EMPTY the
+        walk reached when it counts as a re-entry (§4.4), or None.
 
         §11 J1: a path that Lightbend's peek gave up on stays not found in
         that view (Lightbend's MemoKey(root, path)): keyed by (path, view,
@@ -539,18 +548,20 @@ class SubstitutionResolver:
         the other memos (§5.3, §5.4)."""
         key = (path, view.key, self.raw > 0)
         if self.memo.not_found(key):
-            return None, False
-        slot, reached_empty, gave_up = self._descend(path, view, s)
+            return None, None
+        slot, empty, gave_up = self._descend(path, view, s)
         if slot is None and gave_up:
             self.memo.put_not_found(key)
-        return slot, reached_empty
+        return slot, empty
 
-    def _descend(self, path: Path, view: View, s: Subst) -> tuple[Slot | None, bool, bool]:
+    def _descend(
+        self, path: Path, view: View, s: Subst
+    ) -> tuple[Slot | None, Empty | None, bool]:
         """The walk of ``_find``; the last flag is True when the peek gave up
         (§11 J1)."""
         first = self.root.get_field(path[0])
         if first is None:
-            return None, False, False
+            return None, None, False
         slot = first
         rests = Rest.of(path, 0)  # each level's restriction, sharing the path
         for j in range(len(path)):
@@ -559,13 +570,13 @@ class SubstitutionResolver:
                 # §4.4 own-path exception: the slot's own reference, written in
                 # the bottom entry, is simply not found.
                 if s.path == slot.path and id(s) in st.owned:
-                    return None, False, False
+                    return None, None, False
                 # §4.4 / §8.2 (§11 J5): under allow_unresolved a lookup that
                 # finds nothing here is the undefined case §8.2 keeps (a
                 # required substitution stays itself), not a re-entry.
                 if self.allow_unresolved:
-                    return None, False, False
-                return None, True, False
+                    return None, None, False
+                return None, st, False
             if j == len(path) - 1:
                 break
             # Only the ancestors are resolved, each restricted to the rest.
@@ -584,17 +595,17 @@ class SubstitutionResolver:
                 finally:
                     self.raw -= 1
             if isinstance(v, Missing):
-                return None, False, False
+                return None, None, False
             try:
                 nxt = self._child(v, path[j + 1], slot.path)
             except _KeptValueHides as e:
                 raise self._not_resolved(s, path, path[: j + 2], e.path) from None
             except _PeekGaveUp:
-                return None, False, True
+                return None, None, True
             if nxt is None:
-                return None, False, False
+                return None, None, False
             slot = nxt
-        return slot, False, False
+        return slot, None, False
 
     # ---------------------------------------------------------- §6 substitutions
 
@@ -632,19 +643,21 @@ class SubstitutionResolver:
         r: Result
         try:
             # §7.2 steps 1–2: the full path, then (only if not found) the
-            # path as written in an included file.
-            slot, reached_empty = self._find(s.path, view, s)
+            # path as written in an included file. When both reach an EMPTY,
+            # the full path's is the one §6.3 uses.
+            slot, empty = self._find(s.path, view, s)
             if slot is None and s.prefix_len > 0:
-                slot, reached_empty2 = self._find(s.path[s.prefix_len :], view, s)
-                reached_empty = reached_empty or reached_empty2
+                slot, empty2 = self._find(s.path[s.prefix_len :], view, s)
+                if empty is None:
+                    empty = empty2
             # §5.4: what find memoized is kept if the leaf's resolution re-enters.
             mark = self.memo.mark()
             if slot is None:
                 env = self._from_env(s)  # step 3
                 if env is not None:
                     r = env
-                elif reached_empty:
-                    raise _ReEntry("empty")  # §6.2 (b)
+                elif empty is not None:
+                    raise _ReEntry("empty", empty=empty)  # §6.2 (b)
                 else:
                     r = self._undefined(s)  # step 4
             else:
@@ -666,16 +679,39 @@ class SubstitutionResolver:
             if restrict is None and not isinstance(r, Missing):
                 self.limits.looked_up(r, s)  # §10.3: what an unrestricted lookup built
         except _ReEntry as e:
-            # §6.3 [interim]: the innermost active frame catches. Work done
-            # since the frame's mark is abandoned (§5.4).
+            # Work done since the frame's mark is abandoned (§5.4), whether
+            # this frame catches the re-entry or passes it on.
             self.memo.rollback(mark)
-            if not s.optional:
-                raise self._error(s, "circular substitution", "is part of a cycle") from None
+            if e.closing is None:
+                e.closing = s
+            # §6.3, E23 rule 1: the re-entry goes out through the cycle's
+            # frames, from the closing one, and the first optional one that is
+            # not a self-reference answered by rule 0 gives MISSING. A self
+            # re-entry (its own marker, no frame between) is caught by its own
+            # optional frame, whether or not rule 0 answered it.
+            own = e.kind == "marker" and e.marker == marker
+            self_reentry = own and e.hops == 0
+            if not s.optional or (not self_reentry and self._rule0_answered(s, view)):
+                # The cycle ends at the frame that left the re-entered field:
+                # case (a) the re-entered substitution's own frame, case (b) one
+                # written in the entry the EMPTY stands under, else the
+                # outermost frame (markers are unique, so the active set holds
+                # one per frame). No member caught it: an error.
+                if (
+                    own
+                    or (e.empty is not None and id(s) in e.empty.owned)
+                    or len(self.active) == 1
+                ):
+                    raise self._error(
+                        e.closing, "circular substitution", "is part of a cycle"
+                    ) from None
+                e.hops += 1
+                raise
             r = MISSING
             cycle_break = e.kind == "marker"
-            # §10.3: an optional break arms the limits, unless the substitution
-            # met only itself (`x = ${?x}`).
-            self.limits.cycle_break(self_reentry=e.kind == "marker" and e.marker == marker)
+            # §10.3: a break arms the limits, unless it is a self re-entry
+            # (`x = ${?x}`); one made further out arms.
+            self.limits.cycle_break(self_reentry=self_reentry)
         finally:
             self.active.discard(marker)
             self.limits.frame_finished()  # the outermost frame closes the region
@@ -692,6 +728,20 @@ class SubstitutionResolver:
             if not isinstance(r, Missing) or cycle_break:
                 self.memo.put_subst(s, r, view)
         return r
+
+    @staticmethod
+    def _rule0_answered(s: Subst, view: View) -> bool:
+        """§6.3: ``s`` is a self-reference answered by rule 0, which E23 rule 1
+        never drops: the view maps a field whose path is ``s``'s own, an
+        ancestor's or one inside it, to the non-EMPTY substitute below the
+        very entry ``s`` is written in. Dropping it would drop the field's
+        history."""
+        n = len(s.path)
+        for p, sub in view.mappings():
+            m = min(n, len(p))
+            if s.path[:m] == p[:m] and not sub.is_empty() and id(s) in sub.owned:
+                return True
+        return False
 
     def _substituted(self, r: Obj, s: Subst) -> Substituted:
         """§5.5, once per (value, substitution): a rebuilt merged leaf then

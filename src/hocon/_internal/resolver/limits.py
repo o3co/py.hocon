@@ -1,8 +1,9 @@
 """§10.3: limits after a cycle break (xx.hocon ``docs/resolution-model.md``,
 [o3co] J6, E24).
 
-A cycle break (an optional substitution frame catching a re-entry, other than
-a substitution meeting only itself) arms the limits. They stay armed until the
+A cycle break (an optional substitution frame catching a re-entry under E23
+rule 1, the closing frame or one further out, other than a self re-entry: a
+substitution meeting only its own marker) arms the limits. They stay armed until the
 outermost active substitution frame finishes: that is the break's region.
 While armed, a resolve may start at most :data:`LOOKUP_LIMIT` lookups and
 build at most :data:`WEIGHT_PER_VALUE` × V weight units, V being the number of
@@ -120,8 +121,9 @@ class Limits:
             self.armed = False
 
     def cycle_break(self, self_reentry: bool) -> None:
-        """An optional frame caught a re-entry. A substitution meeting only
-        itself (``x = ${?x}``) arms nothing."""
+        """An optional frame caught a re-entry. A self re-entry (``x =
+        ${?x}``: its own marker, no frame between) arms nothing; a break
+        made further out arms."""
         if not self_reentry:
             self.armed = True
 

@@ -11,11 +11,13 @@ resolution layer (xx.hocon docs/resolution-model.md) closed #115, #123, #125
 and the resolution-model/ fixtures of #139.
 
 ``PENDING_STEP_B`` holds the resolution-model/ cases whose sidecar has
-``kind: pending-step-b``: their expected JSON is the E23 final value, which
-needs window step (b). The xx.hocon runner contract (docs/fixture-conventions.md
-"resolution-model/" → Runner contract) has runners skip them until then,
-rather than pin them as a gap, so both harnesses skip these. The interim value
-py.hocon gives meanwhile is pinned in tests/test_resolution_model.py.
+``kind: pending-step-b`` on xx.hocon main before xx.hocon#188 (window step
+(b)) merges: the xx.hocon runner contract (docs/fixture-conventions.md
+"resolution-model/" → Runner contract) has runners skip them, so both
+harnesses skip these. py.hocon implements E23 rule 1 (resolution-model §6.3),
+and #188 publishes the case as ``resolution-model/rv121-e23-x5``, an ordinary
+case py passes. The entry goes once #188 merges
+(``test_conformance.py::test_rv121_before_and_after_xx188`` pins both states).
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ SUCCESS_KNOWN_GAPS: dict[str, str] = {}
 
 PENDING_STEP_B: dict[str, str] = {
     "resolution-model/rv121-e23-x5-pending-step-b": (
-        "pending E23 window step (b) — see xx.hocon docs/resolution-model.md §6.3; "
-        "the interim result (an error) is what py.hocon gives today"
+        "pending E23 window step (b) on xx.hocon main before #188 — see xx.hocon "
+        "docs/resolution-model.md §6.3; published as rv121-e23-x5 by #188"
     ),
 }

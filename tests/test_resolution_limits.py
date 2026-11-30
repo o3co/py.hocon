@@ -112,6 +112,15 @@ def test_self_reentry_inside_the_frame_does_not_arm() -> None:
     assert got == {"s": {}, "y": [{}], "z": [{}]}
 
 
+def test_a_break_further_out_arms() -> None:
+    # §10.3: c's required ${d} closes the cycle and passes the re-entry out
+    # to d's ${?c}, the re-entered frame, which catches it (E23 rule 1). That
+    # is not a self re-entry, so it arms, and the chain read next inside y's
+    # frame is charged.
+    with pytest.raises(ResolutionLimitError, match="weight units"):
+        hocon.parse("y = ${d}\nd = [${?c}, ${s}]\nc = ${d}\n" + _CHAIN, env={}).to_object()
+
+
 def test_own_path_exception_does_not_arm() -> None:
     # rv144: ${?z} in z's bottom entry reaches EMPTY on its own path (§4.4).
     got = hocon.parse("y = ${z}\nz = ${?z} [${s}]\nz = {}\n" + _CHAIN, env={}).to_object()

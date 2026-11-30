@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: E23 rule 1 decides which optional substitution breaks a cycle**
+  (resolution-model §6.3,
+  [xx.hocon#188](https://github.com/o3co/xx.hocon/pull/188)). A cycle used to
+  be broken by the innermost substitution only, as in Lightbend: when that one
+  was required, the resolve failed with a "part of a cycle" error even with an
+  optional substitution further out on the cycle. Now the re-entry passes out
+  through the cycle's substitutions, and the first optional one is dropped
+  (missing), unless it is a self-reference answered by its field's earlier
+  assignments. A substitution that meets only itself (`x = ${?x}`) is dropped
+  where it is written, as before. With no optional on the cycle it is still
+  an error. `a = ${?b} {y = 1}` / `b = ${a.y}` now gives
+  `{a: {y: 1}, b: 1}`, and `d = yes${?c}` / `c = ${d}` gives
+  `{d: "yes", c: "yes"}`; both were errors. A break further out arms the
+  §10.3 resolution limits, as any break other than a self re-entry does.
+  **Workaround** for the previous error: none needed; to keep an error, make
+  the substitution further out required.
 - **BREAKING: the C2 consolidation of the resolution model**
   ([xx.hocon#167](https://github.com/o3co/xx.hocon/pull/167)). With the
   window above, these move py's results onto Lightbend 1.4.10's in these cases:
