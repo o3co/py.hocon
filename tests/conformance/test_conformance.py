@@ -50,20 +50,18 @@ _CONF = _TESTDATA / "hocon"
 _JVM_XFAIL = {"test01", "test03"}
 
 
-def _load_known_gaps() -> tuple[dict[str, str], dict[str, str]]:
-    """Success-side known gaps and pending-step-b skips, declared once in ``known_gaps.py``."""
+def _load_known_gaps() -> dict[str, str]:
+    """Success-side known gaps, declared once in ``known_gaps.py``."""
     spec = importlib.util.spec_from_file_location("known_gaps", _HERE / "known_gaps.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     gaps: dict[str, str] = mod.SUCCESS_KNOWN_GAPS
-    pending: dict[str, str] = mod.PENDING_STEP_B
-    return gaps, pending
+    return gaps
 
 
-# Known gaps (strict xfail — an XPASS fails the run for triage) and
-# pending-step-b cases (skipped, per the xx.hocon runner contract).
-_KNOWN_GAPS, _PENDING_STEP_B = _load_known_gaps()
+# Known gaps (strict xfail — an XPASS fails the run for triage).
+_KNOWN_GAPS = _load_known_gaps()
 
 _ABSENT = fetched.absence(_EXPECTED, _CONF)
 
@@ -135,8 +133,6 @@ def _params() -> list:
             )
         if base in _KNOWN_GAPS:
             marks.append(pytest.mark.xfail(strict=True, reason=_KNOWN_GAPS[base]))
-        if base in _PENDING_STEP_B:
-            marks.append(pytest.mark.skip(reason=_PENDING_STEP_B[base]))
         params.append(pytest.param(base, conf, expected, id=base, marks=marks))
     return params
 
@@ -155,25 +151,17 @@ def test_fixture(base: str, conf: Path, expected: Any) -> None:
 _RV121 = "resolution-model/rv121-e23-x5"
 
 
-def test_rv121_before_and_after_xx188() -> None:
-    """xx.hocon#188 (window step (b), E23 rule 1) renames
-    ``rv121-e23-x5-pending-step-b`` to ``rv121-e23-x5``. Before it merges,
-    the fetched corpus has only the pending name, skipped per the runner
-    contract, and ``rv121-e23-x5`` is not yet published: no case, so neither
-    a pass nor a failure. After it, ``rv121-e23-x5`` is an ordinary case,
-    with no gap or skip, which ``test_fixture`` must pass. A corpus with
-    both names, or neither, fails."""
+def test_rv121_is_an_ordinary_case() -> None:
+    """``rv121-e23-x5`` (E23's own example, resolution-model §6.3; published
+    by xx.hocon#188) is an ordinary case, with no gap or skip, and passes. A
+    corpus without it fails, so a rename in xx.hocon cannot silently stop
+    testing it."""
     fetched.require(_ABSENT)
     by_id = {p.id: p for p in _PARAMS}
-    pending, final = by_id.get(_RV121 + "-pending-step-b"), by_id.get(_RV121)
-    assert (pending is None) != (final is None), (
-        f"want exactly one of {_RV121}-pending-step-b (before xx.hocon#188) and "
-        f"{_RV121} (after), got {'both' if pending else 'neither'}"
-    )
-    if pending is not None:
-        assert [m.name for m in pending.marks] == ["skip"]
-    else:
-        assert final is not None and not final.marks
+    assert _RV121 in by_id, f"{_RV121} is not in the fetched corpus"
+    case = by_id[_RV121]
+    assert not case.marks
+    test_fixture(*case.values)
 
 
 def test_corpus_non_empty() -> None:

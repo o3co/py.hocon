@@ -16,20 +16,11 @@ Known gaps (``_KNOWN_GAPS``, by record name) are strict xfails limited to
 entry lists, each with its kind. Any other failure, fewer failures, or a pass
 fails the run. None are open: py.hocon gives the model's outcome on every
 record.
-
-xx.hocon#188 (window step (b), E23 rule 1) changes the expected outcome of
-496 sibling-set records. py.hocon implements rule 1 before #188 merges, so
-each of them is pinned in both forms, by a digest of its compared fields
-(``model_corpora_step_b.json``): in its #188 form it must pass; in its
-pre-#188 form it is a typed gap, "pre-step-(b) record (xx#188 not merged)",
-that must fail with exactly the listed checks (a pass fails the run); any
-other digest fails the run. The pins go once #188 merges.
 """
 
 from __future__ import annotations
 
 import faulthandler
-import hashlib
 import json
 import re
 import signal
@@ -98,40 +89,6 @@ _KNOWN_GAPS: dict[str, tuple[tuple[str, ...], str]] = {}
 class _CorpusGap(Exception):
     """A listed record failed with exactly its listed checks: the only failure
     its strict xfail accepts."""
-
-
-# ── window step (b): xx.hocon#188 not merged yet ─────────────────────────────
-# record name -> its digest before #188 ("pre"), its digest on #188 ("post"),
-# and the checks the pre-#188 form fails ("preFails", as _KNOWN_GAPS lists
-# them). Removed, with the file, once xx.hocon#188 merges.
-_STEP_B_FILE = Path(__file__).parent / "model_corpora_step_b.json"
-_STEP_B: dict[str, dict[str, Any]] = json.loads(_STEP_B_FILE.read_text(encoding="utf-8"))[
-    "records"
-]
-_PRE_STEP_B = "pre-step-(b) record (xx#188 not merged)"
-
-
-class _PreStepBRecord(Exception):
-    """A record in its pre-#188 form failed with exactly its listed checks:
-    the only failure its strict xfail accepts."""
-
-
-def _digest(r: dict[str, Any]) -> str:
-    """A record's compared fields (every field but ``lbStatus``), keys in
-    their order, as a sha256."""
-    fields = [r[k] for k in ("name", "family", "document", "strict", "allowUnresolved")]
-    text = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _step_b_form(r: dict[str, Any]) -> str | None:
-    """``"pre"`` or ``"post"`` for a record xx.hocon#188 changes, by its
-    digest; ``"other"`` when the digest is neither; None for any other record."""
-    pin = _STEP_B.get(r["name"])
-    if pin is None:
-        return None
-    d = _digest(r)
-    return "pre" if d == pin["pre"] else "post" if d == pin["post"] else "other"
 
 
 # ── reading the sets ──────────────────────────────────────────────────────────
@@ -480,18 +437,11 @@ def _record_failures(record: dict[str, Any], budget: float = _BUDGET_S) -> list[
     return out
 
 
-def _verdict(name: str, failures: list[tuple[str, str]], form: str | None = None) -> None:
-    """Pass, raise _CorpusGap (a listed record failing exactly as listed) or
-    _PreStepBRecord (a record in its pre-#188 form failing exactly as its
-    pin lists), or fail with what differs. ``form`` is the record's
-    :func:`_step_b_form`."""
+def _verdict(name: str, failures: list[tuple[str, str]]) -> None:
+    """Pass, raise _CorpusGap (a listed record failing exactly as listed), or
+    fail with what differs."""
     got = [f"{c} ({d})" for c, d in failures]
-    if form == "other":
-        pytest.fail(f"{name}: its digest is neither its pre-#188 nor its xx.hocon#188 form")
-    exc: type[Exception] = _CorpusGap
     gap = _KNOWN_GAPS.get(name)
-    if form == "pre":
-        gap, exc = (tuple(_STEP_B[name]["preFails"]), _PRE_STEP_B), _PreStepBRecord
     if gap is None:
         assert not failures, f"{name}: failed checks:\n  " + "\n  ".join(got)
         return
@@ -507,7 +457,7 @@ def _verdict(name: str, failures: list[tuple[str, str]], form: str | None = None
             for c in sorted((listed - have).elements())
         )
     )
-    raise exc(f"{name}: " + "; ".join(got))
+    raise _CorpusGap(f"{name}: " + "; ".join(got))
 
 
 # ── the corpus ────────────────────────────────────────────────────────────────
@@ -534,8 +484,6 @@ def _params() -> Iterator[Any]:
             marks.append(
                 pytest.mark.xfail(strict=True, raises=_CorpusGap, reason=_KNOWN_GAPS[r["name"]][1])
             )
-        if _step_b_form(r) == "pre":
-            marks.append(pytest.mark.xfail(strict=True, raises=_PreStepBRecord, reason=_PRE_STEP_B))
         yield pytest.param(r, id=f"{where}:{r['name']}", marks=marks)
 
 
@@ -547,20 +495,9 @@ def test_record_names_are_unique_and_every_gap_names_one() -> None:
 
 
 @_CORPUS
-def test_step_b_pins_name_published_records_all_in_one_form() -> None:
-    # Every pinned record is published, and all are in the same form: the
-    # fetched corpus is xx.hocon main either before #188 or after it.
-    fetched.require(_CORPUS_ERROR)
-    forms = Counter(_step_b_form(r) for _, r in _RECORDS)
-    del forms[None]
-    assert sum(forms.values()) == len(_STEP_B), "pinned records missing from the corpus"
-    assert list(forms) in (["pre"], ["post"]), f"step-(b) records by form: {dict(forms)}"
-
-
-@_CORPUS
 @fetched.parametrize("record", list(_params()), _CORPUS_ERROR)
 def test_model_corpus_record(record: dict[str, Any]) -> None:
-    _verdict(record["name"], _record_failures(record), _step_b_form(record))
+    _verdict(record["name"], _record_failures(record))
 
 
 # ── the runner's guards, on synthetic sets ────────────────────────────────────
@@ -644,32 +581,6 @@ def test_guard_typed_checks_key_order_and_gaps() -> None:
             _verdict("f_0001", _record_failures(off))
     finally:
         del _KNOWN_GAPS["f_0001"]
-
-
-def test_guard_step_b_forms() -> None:
-    # A pinned record passes in its #188 form, is a typed gap in its pre-#188
-    # form only when it fails exactly as pinned, and fails on any other digest.
-    post = _rec()
-    pre = _rec(strict={"outcome": "value", "value": {"a": 2}})
-    _STEP_B["f_0001"] = {
-        "pre": _digest(pre),
-        "post": _digest(post),
-        "preFails": ["strict value: wrong-value"],
-    }
-    try:
-        assert (_step_b_form(post), _step_b_form(pre)) == ("post", "pre")
-        _verdict("f_0001", _record_failures(post), "post")
-        with pytest.raises(_PreStepBRecord):
-            _verdict("f_0001", _record_failures(pre), "pre")
-        with pytest.raises(AssertionError, match="listed as a known gap but passes"):
-            _verdict("f_0001", _record_failures(post), "pre")
-        other = _rec(document="a = 1\n\n")
-        assert _step_b_form(other) == "other"
-        with pytest.raises(pytest.fail.Exception, match="neither its pre-#188 nor"):
-            _verdict("f_0001", _record_failures(other), "other")
-        assert _step_b_form(_rec(lbStatus={"strict": "x"})) == "post"  # lbStatus is not compared
-    finally:
-        del _STEP_B["f_0001"]
 
 
 @pytest.mark.skipif(not _CAN_STOP or sys.platform == "win32", reason="no interval timer")
