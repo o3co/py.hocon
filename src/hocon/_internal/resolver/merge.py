@@ -93,7 +93,9 @@ def fallback(
 def _flagged(t: Obj) -> Obj:
     """``t`` with the flag set (F6)."""
     if isinstance(t, Overlay):
-        return Overlay(t.layers, True)
+        copy = Overlay(t.layers, True)
+        copy.chain = t.chain  # the same fields, the per-join merges (F6)
+        return copy
     return Obj(t.fields, True, frozen=t.frozen)
 
 
@@ -160,7 +162,7 @@ class Overlay(Obj):
     The flag is the bottom layer's (F5), unless set (F6).
     """
 
-    __slots__ = ("_cache", "_keys", "_kref", "_set_flag", "layers")
+    __slots__ = ("_cache", "_keys", "_kref", "_set_flag", "chain", "layers")
 
     def __init__(self, layers: Iterable[Obj], flag: bool | None = None) -> None:
         super().__init__(None)
@@ -168,6 +170,9 @@ class Overlay(Obj):
         # A deque: ``consolidate`` adds layers on top one by one (push_top).
         self.layers: deque[Obj] = deque(layers)
         self._set_flag = flag
+        # True for the overlay one concatenation's object joins build (§1.3
+        # rule 1, ``consolidate``): its fields are folded join by join.
+        self.chain = False
         self._cache: dict[str, Slot | None] = {}
         # §10.2 item 6: the key list, once listed; or, for an overlay that an
         # outer one walked first, its keys as a prefix of the outer list.
@@ -202,6 +207,36 @@ class Overlay(Obj):
             return self._fields.get(k)
         if k in self._cache:
             return self._cache[k]
+        if self.chain:
+            # §1.3 rule 1, §10.2 item 1: the layers are the objects one
+            # concatenation joined, top first, and each join folds the new
+            # object over the result so far, as an overlay per join would: the
+            # slots down to the first layer whose own stack ignores fallbacks
+            # (F2: no layer below it is asked), then folded bottom up, item 9's
+            # skip judged against the joining object's own entries only. The
+            # fold is written out here, not called, to keep the frames.
+            found: list[Slot] = []
+            for layer in self.layers:
+                f = layer.get_field(k)
+                if f is None:
+                    continue
+                found.append(f)
+                if stack_ignores_fallbacks(f.stack):
+                    break
+            got: Slot | None = None
+            for f in reversed(found):
+                if got is None:
+                    got = f
+                    continue
+                fs = f.stack
+                if not any(isinstance(x, Unresolved) for x in fs):
+                    mine = {id(x): x for x in fs}
+                    if all(mine.get(id(x)) is x and is_inert(x) for x in got.stack):
+                        got = f  # §10.2 item 9: an inert value folded under itself
+                        continue
+                got = Slot(k, fold_into(list(fs), got.stack), f.path, True)
+            self._cache[k] = got
+            return got
         # Each layer in turn, top first, until the fold stops (F2). The fold
         # step is written out here, not called (it is _Fold.add's, which
         # _fold_all uses): a nested overlay costs one frame per level, and a
@@ -252,6 +287,8 @@ class Overlay(Obj):
         # fold stops there, keeping it); any other key has a _Fold.
         done: dict[str, Slot | None] = {}
         folds: dict[str, _Fold] = {}
+        chain = self.chain
+        chains: dict[str, list[Slot]] = {}  # a chain's slots per key, top first
         open_keys = {k for k in self.field_keys() if k not in self._cache}
         # Per object, what _known_keys found (the layers hold every object
         # for the pass, so an id is not reused).
@@ -282,6 +319,17 @@ class Overlay(Obj):
                 f = layer.get_field(k)
                 if f is None:
                     continue
+                if chain:
+                    # get_field's chain fold: collected down to the first
+                    # layer whose own stack ignores fallbacks, folded below.
+                    if stack_ignores_fallbacks(f.stack):
+                        open_keys.discard(k)
+                    found = chains.get(k)
+                    if found is None:
+                        chains[k] = [f]
+                    else:
+                        found.append(f)
+                    continue
                 fold = folds.get(k)
                 if fold is None:
                     if stack_ignores_fallbacks(f.stack):
@@ -293,6 +341,8 @@ class Overlay(Obj):
                     open_keys.discard(k)
         for k, fold in folds.items():
             done[k] = fold.result(k)
+        for k, found in chains.items():
+            done[k] = _chain_fold(k, found)
         return done
 
     def field_keys(self) -> list[str]:
@@ -453,6 +503,26 @@ def _known_keys(base: Overlay, n_open: int) -> Collection[str] | None:
     for m in maps.values():
         union.update(m)
     return union
+
+
+def _chain_fold(k: str, found: list[Slot]) -> Slot | None:
+    """A concatenation's overlay's fold of ``k`` from its slots, top first,
+    down to the first whose stack ignores fallbacks: the joins bottom up,
+    item 9's skip judged against the joining object's entries only. The same
+    as :meth:`Overlay.get_field`'s chain branch, for ``_fold_all``."""
+    got: Slot | None = None
+    for f in reversed(found):
+        if got is None:
+            got = f
+            continue
+        fs = f.stack
+        if not any(isinstance(x, Unresolved) for x in fs):
+            mine = {id(x): x for x in fs}
+            if all(mine.get(id(x)) is x and is_inert(x) for x in got.stack):
+                got = f  # §10.2 item 9: an inert value folded under itself
+                continue
+        got = Slot(k, fold_into(list(fs), got.stack), f.path, True)
+    return got
 
 
 class _Fold:
@@ -741,4 +811,6 @@ def consolidate(
                     # Only an overlay join just built (not an operand) is ours.
                     fresh = made is not q
                     own = made if not at_parse and isinstance(made, Overlay) and fresh else None
+                    if own is not None:
+                        own.chain = True
     return out
