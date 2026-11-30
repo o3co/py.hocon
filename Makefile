@@ -42,6 +42,7 @@ testdata:
 	fi; \
 	if [ -f .xx-hocon-version ] && [ -d "$(TESTDATA_DIR)/hocon" ] && [ -d "$(TESTDATA_DIR)/expected" ] && \
 	   [ -d "$(TESTDATA_DIR)/format-ingestion" ] && [ -d "$(TESTDATA_DIR)/emitter-roundtrip" ] && \
+	   [ -d "$(TESTDATA_DIR)/model-corpora" ] && \
 	   [ "$$sha" = "$$(cat .xx-hocon-version)" ]; then \
 	  echo "Conformance corpus up to date ($$sha)"; \
 	  exit 0; \
@@ -50,11 +51,13 @@ testdata:
 	trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
 	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$$sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
 	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
-	rm -rf "$(TESTDATA_DIR)/hocon" "$(TESTDATA_DIR)/expected" "$(TESTDATA_DIR)/format-ingestion"; \
+	rm -rf "$(TESTDATA_DIR)/hocon" "$(TESTDATA_DIR)/expected" "$(TESTDATA_DIR)/format-ingestion" \
+	  "$(TESTDATA_DIR)/model-corpora"; \
 	mkdir -p "$(TESTDATA_DIR)"; \
 	cp -R "$$tmpdir/testdata/hocon" "$(TESTDATA_DIR)/hocon"; \
 	cp -R "$$tmpdir/expected/hocon" "$(TESTDATA_DIR)/expected"; \
 	cp -R "$$tmpdir/testdata/format-ingestion" "$(TESTDATA_DIR)/format-ingestion"; \
+	cp -R "$$tmpdir/testdata/model-corpora" "$(TESTDATA_DIR)/model-corpora"; \
 	if [ -d "$$tmpdir/testdata/emitter-roundtrip" ]; then \
 	  rm -rf "$(TESTDATA_DIR)/emitter-roundtrip"; \
 	  cp -R "$$tmpdir/testdata/emitter-roundtrip" "$(TESTDATA_DIR)/emitter-roundtrip"; \
