@@ -42,7 +42,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e . --group dev
 
-      # The model corpora (tests/test_model_corpora.py, 18,955 records in both
+      # The model corpora (tests/test_model_corpora.py, every record in both
       # modes) run in one leg only, py3.12 / ubuntu, outside the coverage run;
       # every other leg deselects them. py's resolution is pure Python, so the
       # corpus outcomes are theoretically platform- and version-independent;
