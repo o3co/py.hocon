@@ -29,13 +29,14 @@ def _shown(d: Path) -> str:
 
 def absence(*dirs: Path, pattern: str = "*") -> str | None:
     """Why the fetched ``dirs`` cannot be read: the first one that is missing,
-    or that holds no file matching ``pattern`` at any depth. None when every
-    one can be read."""
+    or that holds no file matching ``pattern`` (by default, no file at all) at
+    any depth. None when every one can be read."""
     for d in dirs:
         if not d.is_dir():
             return f"{_shown(d)} is missing: run `make testdata`"
         if not any(p.is_file() for p in d.rglob(pattern)):
-            return f"{_shown(d)} is empty: run `make testdata`"
+            what = "is empty" if pattern == "*" else f"holds no {pattern} file"
+            return f"{_shown(d)} {what}: run `make testdata`"
     return None
 
 

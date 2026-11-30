@@ -525,7 +525,7 @@ def test_guard_missing_empty_or_short_set(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="is missing"):
         _set_shards(tmp_path / "absent")
     (tmp_path / "README.md").write_text("(2 families: f, g)\n")
-    with pytest.raises(FileNotFoundError, match="is empty"):
+    with pytest.raises(FileNotFoundError, match=r"holds no \*\.jsonl file"):
         _set_shards(tmp_path)
     (tmp_path / "f.jsonl").write_text(json.dumps(_rec()) + "\n")
     with pytest.raises(ValueError, match="README says 2 families, the directory has 1 shards"):

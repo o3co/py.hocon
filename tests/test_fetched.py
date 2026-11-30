@@ -22,7 +22,9 @@ def test_absence_names_a_missing_or_empty_directory(tmp_path: Path) -> None:
 
     (empty / "group" / "README.md").write_text("x")
     assert fetched.absence(empty) is None
-    assert fetched.absence(empty, pattern="*.conf") == f"{empty} is empty: run `make testdata`"
+    assert fetched.absence(empty, pattern="*.conf") == (
+        f"{empty} holds no *.conf file: run `make testdata`"
+    )
     (empty / "group" / "a.conf").write_text("a = 1")
     assert fetched.absence(empty, pattern="*.conf") is None
 
