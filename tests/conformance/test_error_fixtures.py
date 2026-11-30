@@ -67,9 +67,10 @@ _IMPL_OVERRIDE_ERRORS: dict[str, str] = {
 # Known gaps: py.hocon fails the fixture with another category than its
 # sidecar's, as (the category py gives, why). The test then xfails, and only
 # while py gives exactly that category: the category wanted fails the run (the
-# gap closed: remove the entry), and so does any other outcome. An entry whose
-# fixture is not on disk fails the run. None are open.
-_CATEGORY_GAPS: dict[str, tuple[str | None, str]] = {}
+# gap closed: remove the entry), and so does any other outcome. The category
+# given is a real one: an error of no category (an internal error, a crash) is
+# never a gap. An entry whose fixture is not on disk fails the run. None are open.
+_CATEGORY_GAPS: dict[str, tuple[str, str]] = {}
 
 # On-disk error-fixture census at the time of writing (guard floor): the
 # fixtures with a sidecar under expected/ (legacy JSON and .error) and the
@@ -116,6 +117,9 @@ def _expected_category(base: str) -> str:
     """The category the fixture's sidecar names (or its override's). A missing
     or unknown category is a fault of the fixture, never a gap."""
     if base in _IMPL_OVERRIDE_ERRORS:
+        assert not (_EXPECTED / (base + ".error")).exists(), (
+            f"{base}: xx.hocon has a sidecar now; remove the _IMPL_OVERRIDE_ERRORS entry"
+        )
         return _IMPL_OVERRIDE_ERRORS[base]
     legacy = _EXPECTED / (base + "-expected-error.json")
     if legacy.exists():
@@ -158,6 +162,10 @@ def test_error_fixture(base: str, conf: Path) -> None:
 def test_category_gaps_are_on_disk() -> None:
     missing = sorted(set(_CATEGORY_GAPS) - set(b for b in _discover()))
     assert not missing, f"_CATEGORY_GAPS entries with no fixture: {missing}"
+    untyped = sorted(
+        b for b, (given, _) in _CATEGORY_GAPS.items() if given not in error_category.CATEGORIES
+    )
+    assert not untyped, f"_CATEGORY_GAPS entries not naming the category py gives: {untyped}"
 
 
 def test_error_corpus_non_empty() -> None:

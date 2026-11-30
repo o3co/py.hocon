@@ -8,7 +8,7 @@ exits 3, so the differential driver can compare error-vs-success behaviour
 uniformly across the go / rs / ts / py adapters and the Lightbend oracle.
 ``category`` is the error category of xx.hocon resolution-model §0, mapped by
 ``tools/error_category.py`` (the mapping py's fixture runners use), or ``null``
-when the error has none; the driver compares it exactly.
+when the error has none, for the driver to compare exactly (xx.hocon#153).
 
 Usage: ``python tools/hocon_json.py <conf-file>``
 
@@ -68,7 +68,10 @@ def _category(exc: BaseException) -> str | None:
         import error_category
 
         return error_category.category(exc)
-    except Exception:  # noqa: BLE001
+    except Exception as bad:  # noqa: BLE001
+        # still a record, but say why it has no category: a wiring fault, not
+        # an error the mapping leaves out
+        print(f"hocon-json: no category, the mapping failed: {bad!r}", file=sys.stderr)
         return None
 
 

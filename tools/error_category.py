@@ -11,8 +11,10 @@ exactly.
 py raises an undefined substitution, a cycle, a concatenation of mismatched kinds
 (Lightbend's WrongType) and some load-time failures all as a ``ResolveError``.
 They are told apart by the start of the message, after the origin description
-when one is set (``<origin>: ``, deferred-resolution dr12). An error that matches
-no category gives ``None``, which equals no expected category.
+when one is set (``<origin>: ``, deferred-resolution dr12; the origin may itself
+contain ``": "``). A top-level file that cannot be read or decoded is a load-time
+failure. An error that matches no category gives ``None``, which equals no
+expected category.
 """
 
 from __future__ import annotations
@@ -60,21 +62,25 @@ def _resolve_category(msg: str) -> str | None:
 
 def category(err: BaseException) -> str | None:
     """The §0 category of an error a parse, a resolve or a getter raises."""
+    msg = str(err)
+    if msg.startswith("internal:"):
+        return None  # py.hocon's own invariant, whatever its class
     if isinstance(err, ResolutionLimitError):
         return RESOLUTION_LIMIT
     if isinstance(err, ParseError):
         return PARSE
     if isinstance(err, NotResolvedError):
         return NOT_RESOLVED
-    msg = str(err)
     if isinstance(err, PackageLookupError):
         return PARSE
     if isinstance(err, ResolveError):
-        c = _resolve_category(msg)
-        if c is None and ": " in msg:
-            # `<origin>: <message>` when the parse set an origin description
-            c = _resolve_category(msg.split(": ", 1)[1])
-        return c
+        # The message, or what follows `<origin>: ` when the parse set an
+        # origin description: the first start that names a category.
+        starts = [0] + [i + 2 for i in range(len(msg)) if msg.startswith(": ", i)]
+        return next((c for i in starts if (c := _resolve_category(msg[i:])) is not None), None)
+    if isinstance(err, (OSError, UnicodeDecodeError)):
+        # the top-level file cannot be read or decoded (Lightbend's IO)
+        return PARSE
     if isinstance(err, ConfigError):
         # An array-root document (S3.5) or a getter's value of another type:
         # Lightbend's WrongType. A missing path (Lightbend's Missing) is none.

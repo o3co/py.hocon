@@ -216,12 +216,12 @@ def test_cli_error_record_category(tmp_path: Path, text: str, category: str) -> 
     assert json.loads(r.stdout)["__error__"]["category"] == category
 
 
-def test_cli_error_record_no_category(tmp_path: Path) -> None:
-    # An error no category covers (here a missing file) is recorded as null,
-    # which agrees with no other engine.
+def test_cli_error_record_unreadable_file(tmp_path: Path) -> None:
+    # A file that is not there is a load-time failure: ParseError (§0), as
+    # Lightbend's IO.
     r = _run([str(tmp_path / "absent.conf")])
     assert r.returncode == 3
-    assert json.loads(r.stdout)["__error__"]["category"] is None
+    assert json.loads(r.stdout)["__error__"]["category"] == "ParseError"
 
 
 def test_cli_empty_file_emits_empty_object(tmp_path: Path) -> None:
