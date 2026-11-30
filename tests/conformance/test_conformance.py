@@ -152,6 +152,30 @@ def test_fixture(base: str, conf: Path, expected: Any) -> None:
     assert _norm(got) == _norm(expected)
 
 
+_RV121 = "resolution-model/rv121-e23-x5"
+
+
+def test_rv121_before_and_after_xx188() -> None:
+    """xx.hocon#188 (window step (b), E23 rule 1) renames
+    ``rv121-e23-x5-pending-step-b`` to ``rv121-e23-x5``. Before it merges,
+    the fetched corpus has only the pending name, skipped per the runner
+    contract, and ``rv121-e23-x5`` is not yet published: no case, so neither
+    a pass nor a failure. After it, ``rv121-e23-x5`` is an ordinary case,
+    with no gap or skip, which ``test_fixture`` must pass. A corpus with
+    both names, or neither, fails."""
+    fetched.require(_ABSENT)
+    by_id = {p.id: p for p in _PARAMS}
+    pending, final = by_id.get(_RV121 + "-pending-step-b"), by_id.get(_RV121)
+    assert (pending is None) != (final is None), (
+        f"want exactly one of {_RV121}-pending-step-b (before xx.hocon#188) and "
+        f"{_RV121} (after), got {'both' if pending else 'neither'}"
+    )
+    if pending is not None:
+        assert [m.name for m in pending.marks] == ["skip"]
+    else:
+        assert final is not None and not final.marks
+
+
 def test_corpus_non_empty() -> None:
     # Guard against a silently-missing corpus producing a green run.
     assert len(_PARAMS) > 100, "conformance corpus looks too small — run `make testdata`"

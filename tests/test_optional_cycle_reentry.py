@@ -57,10 +57,15 @@ def test_unbreakable_cycle_through_priors(src: str, want: object) -> None:
 @pytest.mark.parametrize(
     ("src", "want"),
     [
-        # `a` reads o.y, whose `+=` looks back at `${?a}`: a re-entry caught by
-        # the required ${o.y}. Lightbend 1.4.10 gives a value only because `a`
-        # hashes before `o`; with the keys renamed to document order it errors.
-        ("o = { y = ${?a} }\na = ${o.y}\no.x = 5\no.y += [3]\n", "ERR"),
+        # `a` reads o.y, whose `+=` looks back at `${?a}`: a re-entry closed
+        # by the required ${o.y}, passed out to the optional ${?a} (E23 rule
+        # 1, §6.3), which is dropped. Lightbend 1.4.10 gives a value only
+        # because `a` hashes before `o`; with the keys renamed to document
+        # order it errors.
+        (
+            "o = { y = ${?a} }\na = ${o.y}\no.x = 5\no.y += [3]\n",
+            {"o": {"y": [[3]], "x": 5}, "a": [[3]]},
+        ),
         # `${k}` in `k = ${k}z` looks back at `${?o.x}`: found (raw-present
         # under o's own `${?k}z`) and missing, so the required ${k} is an
         # error (#123); Lightbend 1.4.10 agrees.
@@ -84,7 +89,8 @@ def test_unbreakable_cycle_through_priors(src: str, want: object) -> None:
 )
 def test_reentry_inputs(src: str, want: object) -> None:
     # The first four were re-pinned in the #67 window (#68 pinned the values
-    # its guard gave); the last two are unchanged.
+    # its guard gave), o-y-append again for E23 rule 1; the last two are
+    # unchanged.
     if want == "ERR":
         with pytest.raises(ResolveError):
             _json(src)
@@ -92,17 +98,17 @@ def test_reentry_inputs(src: str, want: object) -> None:
         assert _json(src) == want
 
 
-@pytest.mark.parametrize(
-    "src",
-    [
-        "a = ${b}\nb = ${a}\na = ${b}\nb = ${a}\n",
-        "a = ${?b}\nb = ${a}\na = ${?b}\nb = ${a}\n",
-    ],
-    ids=["required", "mixed"],
-)
-def test_required_cycle_is_a_resolve_error(src: str) -> None:
+def test_required_cycle_is_a_resolve_error() -> None:
     with pytest.raises(ResolveError, match="circular substitution"):
-        hocon.parse_string(src, env={})
+        hocon.parse_string("a = ${b}\nb = ${a}\na = ${b}\nb = ${a}\n", env={})
+
+
+def test_mixed_cycle_drops_the_optional_then_the_required_is_undefined() -> None:
+    # E23 rule 1 (§6.3): b's required ${a} closes the cycle and the optional
+    # ${?b} further out is dropped. `a` is then missing, so b's ${a} is an
+    # undefined substitution, not a cycle (the reference model's outcome).
+    with pytest.raises(ResolveError, match="could not resolve substitution"):
+        hocon.parse_string("a = ${?b}\nb = ${a}\na = ${?b}\nb = ${a}\n", env={})
 
 
 def test_cycle_through_include(tmp_path: Path) -> None:
@@ -114,7 +120,7 @@ def test_cycle_through_include(tmp_path: Path) -> None:
 
 def test_concat_cycle_terminates() -> None:
     # Was a ParseError (recursion limit). Only termination is asserted: the
-    # value follows the interim cycle rule (resolution-model §6.3).
+    # value follows E23 rule 1 (resolution-model §6.3).
     _json("a = ${?b}x\nb = ${?a}y\na = ${?b}x\nb = ${?a}y\n")
 
 
@@ -305,7 +311,8 @@ def test_post_cut_work_is_bounded(build: object) -> None:
 
 # Inputs that pinned the state components of #68's prior re-entry guard. The
 # guard is gone; the inputs stay as regressions, re-pinned to the reference
-# model (Lightbend 1.4.10 agrees on each).
+# model (Lightbend 1.4.10 agrees on each but the first, which E23 rule 1
+# changed: Lightbend gives the cycle error the interim rule gave).
 _STATE_PREFIX_PRIOR_SRC = "x = ${a}\nx = ${a}\na = ${?x.y}\na = ${?a}ok\n"
 _STATE_CONCAT_SRC = "a = 5\na.a += { a = ${?a} }\na.a += ${?b.a}\n"
 _STATE_SCOPE_SRC = (
@@ -327,8 +334,8 @@ _STATE_FIELD_PATH_SRC = (
 
 
 def test_former_guard_state_inputs() -> None:
-    with pytest.raises(ResolveError, match="circular substitution"):
-        _json(_STATE_PREFIX_PRIOR_SRC)
+    # The required ${a} closes the cycle; rule 1 drops ${?x.y} further out.
+    assert _json(_STATE_PREFIX_PRIOR_SRC) == {"x": "ok", "a": "ok"}
     assert _json(_STATE_CONCAT_SRC) == {"a": {"a": []}}
     with pytest.raises(hocon.ParseError):  # `+=` inside a list (§2.3)
         _json(_STATE_SCOPE_SRC)

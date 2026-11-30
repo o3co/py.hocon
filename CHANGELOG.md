@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: E23 rule 1 decides which optional substitution breaks a cycle**
+  (resolution-model §6.3,
+  [xx.hocon#188](https://github.com/o3co/xx.hocon/pull/188)). A cycle used to
+  be broken by the innermost substitution only, as in Lightbend. Now the
+  re-entry passes out through the cycle's substitutions, and the first
+  optional one is dropped (missing). An optional self-reference that reads
+  its field's earlier assignments (`c.y : ${?c}` below an earlier `c.y`) is
+  never the one dropped: it passes the re-entry further out. A substitution
+  that meets only itself (`x = ${?x}`) is dropped where it is written, as
+  before. With no optional to drop, the cycle is an error. A break further
+  out arms the §10.3 resolution limits, as any break other than a self
+  re-entry does. Outcomes change in four directions:
+  - **Errors become values.** A cycle whose innermost substitution is
+    required, with an optional further out, used to fail with "part of a
+    cycle". `a = ${?b} {y = 1}` / `b = ${a.y}` now gives
+    `{a: {y: 1}, b: 1}`, and `d = yes${?c}` / `c = ${d}` gives
+    `{d: "yes", c: "yes"}`.
+  - **Values become errors.** A cycle whose innermost substitution is an
+    optional self-reference reading its field's earlier assignments used to
+    drop it and resolve. That substitution now passes the re-entry outward,
+    and with no other optional on the cycle it is a "part of a cycle" error,
+    also under `allow_unresolved`. `a = ${c.y}`, `m.y = []`,
+    `c.y {x : [${m}]}`, `c : ${?c}`, `c.y : ${?c}`, `c.y = ${c.y}` used to
+    resolve and is now an error.
+  - **The error changes.** Where the dropped optional leaves a required
+    substitution with nothing to read, the error is now "could not resolve
+    substitution" instead of "part of a cycle" (`a = ${?b}` / `b = ${a}`,
+    written twice). A document that failed one way can fail the other.
+  - **A value changes.** Dropping a different optional gives a different
+    value: `c.y.x = [${?a.x}]`, `a = ${c.y}`, `a.x += {y = 1}` now gives
+    `c.y.x = []` (it was `[[{y: 1}]]`); `a` is unchanged.
+  
+  **Workaround**: to keep the old outcome, make the self-reference or the
+  optional further out required, or move the reference that closes the cycle
+  out of it (read the value from a field that is not on the cycle).
 - **BREAKING: the C2 consolidation of the resolution model**
   ([xx.hocon#167](https://github.com/o3co/xx.hocon/pull/167)). With the
   window above, these move py's results onto Lightbend 1.4.10's in these cases:
@@ -82,9 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A cycle that only an optional substitution closes, where the
     substitution that re-enters it is required (`d = yes${?c}`,
     `c = ${d}`; `e += ${?c}`, `c = ${e}`; zig-hocon rows 024, 025, 039,
-    045, 046, 065, 066): `${d} is part of a cycle` (#128). This is the
-    interim rule; window step (b) (E23 rule 1) turns these into values.
-    **Workaround**: make the re-entering substitution optional too.
+    045, 046, 065, 066): these now resolve, by E23 rule 1 (see its entry
+    above): the optional further out is dropped (#128).
   - `+=` inside a list value (also inside an object that is a list element,
     and inside the value of another `+=`), and an `include` of a file with
     substitutions inside a list or a `+=` value: a `ParseError`

@@ -44,17 +44,27 @@ class Below:
     ``st[start:]`` as one substitute, folded only when a lookup first reads
     them (§10.2). Its identity is the substitute's identity."""
 
-    __slots__ = ("_fold", "_start", "_st", "_value")
+    __slots__ = ("_fold", "_owned", "_start", "_st", "_value")
 
     def __init__(self, st: Stack, start: int, fold: Callable[[Stack], Stack]) -> None:
         self._st = st
         self._start = start
         self._fold = fold
         self._value: Substitute | None = None
+        self._owned: frozenset[int] | None = None
 
     def is_empty(self) -> bool:
         """EMPTY (nothing below the entry), without folding anything."""
         return self._start >= len(self._st)
+
+    @property
+    def owned(self) -> frozenset[int]:
+        """The :class:`Subst` occurrences (by id) written inside the entry
+        this substitute stands under: the ones its look-back answers (§6.3,
+        a self-reference answered by rule 0)."""
+        if self._owned is None:
+            self._owned = frozenset(id(s) for s in _substs_in(self._st[self._start - 1]))
+        return self._owned
 
     def value(self) -> Substitute:
         """EMPTY when there are no entries, the entry itself when there is
@@ -118,6 +128,10 @@ class View:
             return None
         entry = self._m.get(_mapping_key(slot))
         return entry[0].value() if entry is not None else None
+
+    def mappings(self) -> list[tuple[Path, Below]]:
+        """Every mapping, as (slot path, substitute), without folding any."""
+        return [(p, sub) for sub, p, _ in self._m.values()]
 
     def substitute_of(self, slot: Slot) -> Below | None:
         """The slot's substitute as a reference, without folding it."""
