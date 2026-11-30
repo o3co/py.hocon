@@ -244,7 +244,7 @@ def test_a_layer_met_again_reuses_its_keys(monkeypatch: pytest.MonkeyPatch) -> N
     top = Obj({f"k{i}": Slot(f"k{i}", [Obj({})], (f"k{i}",)) for i in range(50)})
     nested = Overlay([Obj({f"k{i}": Slot(f"k{i}", one, (f"k{i}",))}) for i in range(8)])
     assert len(Overlay([top, *[nested] * 100]).fields) == 50
-    assert calls[0] == 2
+    assert calls[0] == 1  # the nested overlay, once for its 100 occurrences
 
 
 def _random_layers(rng: random.Random) -> list[Obj]:

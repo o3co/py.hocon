@@ -238,8 +238,8 @@ class Overlay(Obj):
         self._cache[k] = r
         return r
 
-    def _fold_all(self) -> dict[str, _Fold]:
-        """Every key's fold not cached yet, for ``fields`` (py.hocon#88). One
+    def _fold_all(self) -> dict[str, Slot | None]:
+        """Every key's folded slot not cached yet, for ``fields`` (py.hocon#88). One
         pass down the layers, top first, with the same fold as
         :meth:`get_field`, so a key stops being asked for exactly where its
         fold stops. A layer whose keys are known for less than asking it
@@ -248,6 +248,9 @@ class Overlay(Obj):
         layer is asked for the open keys, as a lookup of each would ask it.
         So no layer costs more here than the lookups would (a layer met
         again reuses what was found for it)."""
+        # A key whose first slot already ignores fallbacks is that slot (the
+        # fold stops there, keeping it); any other key has a _Fold.
+        done: dict[str, Slot | None] = {}
         folds: dict[str, _Fold] = {}
         open_keys = {k for k in self.field_keys() if k not in self._cache}
         # Per object, what _known_keys found (the layers hold every object
@@ -256,11 +259,16 @@ class Overlay(Obj):
         for layer in self.layers:
             if not open_keys:
                 break
-            base = _unwrap(layer)
-            if id(base) in known:
-                own = known[id(base)]
-            else:
-                own = known[id(base)] = _known_keys(base, len(open_keys))
+            base = layer
+            while isinstance(base, Substituted):  # a wrapper has its base's keys
+                base = base.base
+            own: Collection[str] | None = base._fields
+            if own is None and len(open_keys) > 1 and isinstance(base, Overlay):
+                # One open key: asking for it is a lookup, no dearer.
+                if id(base) in known:
+                    own = known[id(base)]
+                else:
+                    own = known[id(base)] = _known_keys(base, len(open_keys))
             keys: Iterable[str]
             if own is None:
                 keys = list(open_keys)
@@ -276,10 +284,16 @@ class Overlay(Obj):
                     continue
                 fold = folds.get(k)
                 if fold is None:
+                    if stack_ignores_fallbacks(f.stack):
+                        done[k] = f
+                        open_keys.discard(k)
+                        continue
                     fold = folds[k] = _Fold()
                 if fold.add(f):
                     open_keys.discard(k)
-        return folds
+        for k, fold in folds.items():
+            done[k] = fold.result(k)
+        return done
 
     def field_keys(self) -> list[str]:
         """Bottom layer first, so existing keys keep their position (F5).
@@ -345,7 +359,7 @@ class Overlay(Obj):
                 if k in self._cache:
                     s = self._cache[k]
                 else:
-                    s = self._cache[k] = folds[k].result(k)
+                    s = self._cache[k] = folds[k]
                 assert s is not None
                 fields[k] = s
             self._fields = fields
@@ -416,20 +430,15 @@ def _unwrap(o: Obj) -> Obj:
     return o
 
 
-def _known_keys(layer: Obj, n_open: int) -> Collection[str] | None:
-    """``layer``'s keys, when knowing them costs less than asking it for the
-    ``n_open`` open keys, else None (py.hocon#88, for ``_fold_all``).
+def _known_keys(base: Overlay, n_open: int) -> Collection[str] | None:
+    """A nested overlay's keys, when knowing them costs less than asking it
+    for the ``n_open`` open keys, else None (py.hocon#88, for ``_fold_all``).
 
-    A built field map is known for free. A nested overlay's keys are its
-    layers' keys: known when every layer's field map is built, at the cost of
-    those maps (each object counted once); asking it for a key it lacks asks
-    each of its layers. Its keys are not listed otherwise: listing a nested
-    overlay costs its own keys, per layer, which a lookup need not."""
-    base = _unwrap(layer)
-    if base._fields is not None:
-        return base._fields
-    if not isinstance(base, Overlay):
-        return None
+    Its keys are its layers' keys: known when every layer's field map is
+    built, at the cost of those maps (each object counted once); asking it
+    for a key it lacks asks each of its layers. Its keys are not listed
+    otherwise: listing a nested overlay costs its own keys, per layer, which
+    a lookup need not."""
     maps: dict[int, dict[str, Slot]] = {}
     for sub in base.layers:
         b = _unwrap(sub)
