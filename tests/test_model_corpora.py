@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 import hocon
@@ -176,11 +177,10 @@ def _record_problems(set_name: str, family: str, r: Any) -> list[str]:
 def _set_shards(d: Path) -> list[Path]:
     """A set's shards, sorted: a missing or empty set, or a set short of the
     families its README names, raises."""
-    if not d.is_dir():
-        raise FileNotFoundError(f"{d} is missing: run `make testdata`")
+    why = fetched.absence(d, pattern="*.jsonl")
+    if why is not None:
+        raise FileNotFoundError(why)
     shards = sorted(d.glob("*.jsonl"))
-    if not shards:
-        raise FileNotFoundError(f"{d} has no <family>.jsonl shard: run `make testdata`")
     m = re.search(r"\((\d+) families:", (d / "README.md").read_text(encoding="utf-8"))
     if m is None:
         raise ValueError(f"{d}/README.md does not say how many families the set has")
@@ -218,8 +218,9 @@ def _shard_records(set_name: str, shard: Path) -> list[dict[str, Any]]:
 
 
 def _corpus() -> Iterator[tuple[str, dict[str, Any]]]:
-    if not _ROOT.is_dir():
-        raise FileNotFoundError(f"{_ROOT} is missing: run `make testdata`")
+    why = fetched.absence(_ROOT)
+    if why is not None:
+        raise FileNotFoundError(why)
     dirs = sorted(p.name for p in _ROOT.iterdir() if p.is_dir())
     if dirs != sorted(_RECORD_FIELDS):
         raise ValueError(f"{_ROOT} holds {dirs}, not the sets {sorted(_RECORD_FIELDS)}")
@@ -463,8 +464,8 @@ def _verdict(name: str, failures: list[tuple[str, str]]) -> None:
 
 # Read once, at collection. A missing or empty set, or a malformed record, is
 # not a collection error (a leg that deselects the corpus still collects this
-# module): it fails test_model_corpora_are_readable, naming what is wrong. A
-# missing fetch never passes and never skips.
+# module): test_model_corpus_record is then collected once, without records,
+# and fails naming what is wrong. A missing fetch never passes and never skips.
 _CORPUS_ERROR: str | None = None
 try:
     _RECORDS = list(_corpus())
@@ -487,12 +488,6 @@ def _params() -> Iterator[Any]:
 
 
 @_CORPUS
-def test_model_corpora_are_readable() -> None:
-    assert _CORPUS_ERROR is None, _CORPUS_ERROR
-    assert _RECORDS, f"{_ROOT}: no records: run `make testdata`"
-
-
-@_CORPUS
 def test_record_names_are_unique_and_every_gap_names_one() -> None:
     names = Counter(r["name"] for _, r in _RECORDS)
     assert [n for n, c in names.items() if c > 1] == []
@@ -500,7 +495,7 @@ def test_record_names_are_unique_and_every_gap_names_one() -> None:
 
 
 @_CORPUS
-@pytest.mark.parametrize("record", list(_params()))
+@fetched.parametrize("record", list(_params()), _CORPUS_ERROR)
 def test_model_corpus_record(record: dict[str, Any]) -> None:
     _verdict(record["name"], _record_failures(record))
 
@@ -530,7 +525,7 @@ def test_guard_missing_empty_or_short_set(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="is missing"):
         _set_shards(tmp_path / "absent")
     (tmp_path / "README.md").write_text("(2 families: f, g)\n")
-    with pytest.raises(FileNotFoundError, match="no <family>.jsonl shard"):
+    with pytest.raises(FileNotFoundError, match="is empty"):
         _set_shards(tmp_path)
     (tmp_path / "f.jsonl").write_text(json.dumps(_rec()) + "\n")
     with pytest.raises(ValueError, match="README says 2 families, the directory has 1 shards"):

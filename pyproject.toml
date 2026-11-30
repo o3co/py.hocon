@@ -56,6 +56,9 @@ packages = ["src/hocon"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests/fetched.py: the shared "a fetched testdata directory is missing or empty"
+# rule, imported by the suites under tests/ and tests/conformance/.
+pythonpath = ["tests"]
 markers = [
     "model_corpora: xx.hocon's model corpora (tests/test_model_corpora.py), run in one CI leg",
 ]

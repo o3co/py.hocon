@@ -58,6 +58,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 import hocon
@@ -67,10 +68,7 @@ _HERE = Path(__file__).parent
 _DR_YAML = _HERE / "conformance" / "testdata" / "hocon" / "deferred-resolution"
 _DR_EXPECTED = _HERE / "conformance" / "testdata" / "expected" / "deferred-resolution"
 
-pytestmark = pytest.mark.skipif(
-    not _DR_YAML.is_dir(),
-    reason="deferred-resolution corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_DR_YAML, pattern="*.yaml") or fetched.absence(_DR_EXPECTED)
 
 
 # ─── mini-YAML reader (fixture-controlled subset; see module docstring) ────────
@@ -767,7 +765,7 @@ def _params(dr_yaml: Path = _DR_YAML) -> list[Any]:
 _PARAMS = _params()
 
 
-@pytest.mark.parametrize("stem,scenario", _PARAMS)
+@fetched.parametrize("stem,scenario", _PARAMS, _ABSENT)
 def test_scenario(stem: str, scenario: dict[str, Any]) -> None:
     artifacts, step_errors, final_name = _run_scenario(scenario)
     if stem in _PENDING_ALIGNMENT:

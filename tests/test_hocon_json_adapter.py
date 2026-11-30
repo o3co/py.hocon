@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 _HERE = Path(__file__).parent
@@ -53,10 +54,7 @@ def _load_known_gaps() -> tuple[dict[str, str], dict[str, str]]:
 # conformance harness.
 _KNOWN_GAPS, _PENDING_STEP_B = _load_known_gaps()
 
-pytestmark = pytest.mark.skipif(
-    not _EXPECTED.is_dir() or not _CONF.is_dir(),
-    reason="conformance corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_EXPECTED, _CONF)
 
 
 def _load_adapter() -> Any:
@@ -134,7 +132,7 @@ def _spec_params() -> list:
     ]
 
 
-@pytest.mark.parametrize("base,conf,expected", _spec_params())
+@fetched.parametrize("base,conf,expected", _spec_params(), _ABSENT)
 def test_adapter_matches_oracle(base: str, conf: Path, expected: Any, capsys: Any) -> None:
     """Adapter success output equals the Lightbend expected tree (in-process)."""
     sidecar = conf.with_suffix(".env")

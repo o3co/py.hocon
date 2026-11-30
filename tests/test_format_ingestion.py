@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 from hocon.adapters import AdapterError, env, json5, jsonc, properties, toml, yaml
@@ -21,10 +22,7 @@ from hocon.config import Config
 _ROOT = Path(__file__).parent / "conformance" / "testdata" / "format-ingestion"
 _MANIFEST = _ROOT / "manifest.json"
 
-pytestmark = pytest.mark.skipif(
-    not _MANIFEST.is_file(),
-    reason="format-ingestion corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_ROOT, pattern="manifest.json")
 
 
 def _cases() -> list[dict[str, Any]]:
@@ -69,11 +67,7 @@ def _ingest(case: dict[str, Any]) -> Config:
 _CASES = _cases()
 
 
-def test_manifest_is_not_empty() -> None:
-    assert _CASES, "manifest lists no cases"
-
-
-@pytest.mark.parametrize("case", _CASES, ids=[c["id"] for c in _CASES])
+@fetched.parametrize("case", _CASES, _ABSENT, ids=[c["id"] for c in _CASES])
 def test_format_ingestion_fixture(case: dict[str, Any]) -> None:
     if case["format"] == "yaml" and not _HAS_RUAMEL:
         pytest.skip("needs `pip install hocon-parser[yaml]`")

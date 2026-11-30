@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 import hocon
@@ -43,10 +44,7 @@ from hocon import PackageLookupError, ParseError, ResolveError
 _FIXTURE_DIR = Path(__file__).parent / "conformance" / "testdata" / "hocon" / "include-package"
 _PACKAGES_DIR = _FIXTURE_DIR / "_packages"
 
-pytestmark = pytest.mark.skipif(
-    not _FIXTURE_DIR.is_dir() or not _PACKAGES_DIR.is_dir(),
-    reason="include-package corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_FIXTURE_DIR, _PACKAGES_DIR)
 
 # (identifier, file) -> package-content path relative to _packages/
 _Registry = dict[tuple[str, str], str]
@@ -204,7 +202,7 @@ def _params() -> list[Any]:
     return params
 
 
-@pytest.mark.parametrize("case", _params())
+@fetched.parametrize("case", _params(), _ABSENT)
 def test_include_package_fixture(case: _Case) -> None:
     conf = _FIXTURE_DIR / f"{case.fixture}.conf"
     assert conf.is_file(), f"fixture missing from corpus: {conf}"

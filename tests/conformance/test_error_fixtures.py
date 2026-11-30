@@ -41,6 +41,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import fetched
 import pytest
 
 import hocon
@@ -51,10 +52,7 @@ _TESTDATA = _HERE / "testdata"
 _EXPECTED = _TESTDATA / "expected"
 _CONF = _TESTDATA / "hocon"
 
-pytestmark = pytest.mark.skipif(
-    not _EXPECTED.is_dir() or not _CONF.is_dir(),
-    reason="conformance corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_EXPECTED, _CONF)
 
 _ANY_ERROR: tuple[type[Exception], ...] = (ParseError, ResolveError, ConfigError)
 
@@ -159,7 +157,7 @@ def _params() -> list:
 _PARAMS = _params()
 
 
-@pytest.mark.parametrize("base,conf,excs", _PARAMS)
+@fetched.parametrize("base,conf,excs", _PARAMS, _ABSENT)
 def test_error_fixture(base: str, conf: Path, excs: tuple[type[Exception], ...]) -> None:
     env = _load_env_sidecar(conf)
     with pytest.raises(excs):

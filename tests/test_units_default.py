@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import fetched
 import pytest
 
 import hocon
@@ -52,10 +53,9 @@ from hocon import Config, ConfigError
 
 _FIXTURES = Path(__file__).parent / "conformance" / "testdata" / "hocon" / "units-default"
 
-pytestmark = pytest.mark.skipif(
-    not _FIXTURES.is_dir(),
-    reason="conformance corpus not synced — run `make testdata`",
-)
+
+def test_units_default_is_fetched() -> None:
+    fetched.require(fetched.absence(_FIXTURES, pattern="ud*.conf"))
 
 
 def _load(name: str) -> Config:

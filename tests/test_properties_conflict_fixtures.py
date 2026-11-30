@@ -26,7 +26,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
+import fetched
 
 import hocon
 
@@ -38,10 +38,7 @@ _PROPS = _TESTDATA / "hocon" / "properties-conflict"
 # silently-thinned corpus; extra pc* fixtures are auto-consumed by discovery).
 _KNOWN_STEMS = {"pc01-forward", "pc02-reverse", "pc03-deep-forward", "pc04-deep-reverse"}
 
-pytestmark = pytest.mark.skipif(
-    not _EXPECTED.is_dir() or not _PROPS.is_dir(),
-    reason="properties-conflict corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_EXPECTED, _PROPS)
 
 
 def _norm(v: Any) -> Any:
@@ -79,8 +76,8 @@ def _discover() -> list[tuple[str, Path, Any]]:
 _FIXTURES = _discover()
 
 
-@pytest.mark.parametrize(
-    "stem,props,expected", _FIXTURES, ids=[stem for stem, _, _ in _FIXTURES]
+@fetched.parametrize(
+    "stem,props,expected", _FIXTURES, _ABSENT, ids=[stem for stem, _, _ in _FIXTURES]
 )
 def test_properties_conflict_fixture(stem: str, props: Path, expected: Any) -> None:
     """Drive a ``.properties`` fixture through the include loader (mirrors the
