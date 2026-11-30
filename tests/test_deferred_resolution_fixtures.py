@@ -58,6 +58,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 import hocon
@@ -67,10 +68,7 @@ _HERE = Path(__file__).parent
 _DR_YAML = _HERE / "conformance" / "testdata" / "hocon" / "deferred-resolution"
 _DR_EXPECTED = _HERE / "conformance" / "testdata" / "expected" / "deferred-resolution"
 
-pytestmark = pytest.mark.skipif(
-    not _DR_YAML.is_dir(),
-    reason="deferred-resolution corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_DR_YAML, pattern="*.yaml") or fetched.absence(_DR_EXPECTED)
 
 
 # ─── mini-YAML reader (fixture-controlled subset; see module docstring) ────────
@@ -693,7 +691,7 @@ _KNOWN_GAPS: dict[str, str] = {}
 # getter). Each is a strict xfail limited to _PendingMismatch, the outcome
 # mismatch the validators report: an XPASS fails the run, and so does a step
 # that raised anything but a HOCON error (a crash, a harness wiring error),
-# which test_scenario re-raises as itself before validating.
+# which _check_scenario re-raises as itself before validating.
 # None are open: the xx.hocon#167 alignment closed dr54-dr58, dr60 and dr61.
 _PENDING_ALIGNMENT: dict[str, str] = {}
 
@@ -767,8 +765,14 @@ def _params(dr_yaml: Path = _DR_YAML) -> list[Any]:
 _PARAMS = _params()
 
 
-@pytest.mark.parametrize("stem,scenario", _PARAMS)
+@fetched.parametrize("stem,scenario", _PARAMS, _ABSENT)
 def test_scenario(stem: str, scenario: dict[str, Any]) -> None:
+    _check_scenario(stem, scenario)
+
+
+def _check_scenario(stem: str, scenario: dict[str, Any]) -> None:
+    """One scenario's run and verdict. The runner self-checks below call it
+    directly: they need no fetched corpus."""
     artifacts, step_errors, final_name = _run_scenario(scenario)
     if stem in _PENDING_ALIGNMENT:
         # Only an outcome mismatch is the accepted gap: a step that raised
@@ -866,7 +870,7 @@ def test_unknown_key_fails_the_run(
     # every known assertion).
     scenario = _load_scenario(_write(tmp_path, "dr00-x", '"1"', getters, extra))
     with pytest.raises(AssertionError, match=match):
-        test_scenario("dr00-x", scenario)
+        _check_scenario("dr00-x", scenario)
 
 
 _GAP = "dr63-number-string-trailing-space"
@@ -902,7 +906,7 @@ def test_getter_gap_with_its_fixture_is_a_typed_gap(tmp_path: Path) -> None:
         "strict": True, "raises": _GetterGap, "reason": _GETTER_GAPS[_GAP][1]
     }
     with pytest.raises(_GetterGap):
-        test_scenario(_GAP, param.values[1])
+        _check_scenario(_GAP, param.values[1])
 
 
 @pytest.mark.usefixtures("_own_expected")
@@ -923,7 +927,7 @@ def test_getter_gap_other_failures_fail_the_run(
     # step error is not the gap.
     scenario = _load_scenario(_write(tmp_path, _GAP, value, extra=extra))
     with pytest.raises(AssertionError, match=match) as e:
-        test_scenario(_GAP, scenario)
+        _check_scenario(_GAP, scenario)
     assert not isinstance(e.value, _GetterGap)
 
 
@@ -935,7 +939,7 @@ def test_getter_gap_read_missing_another_way_fails_the_run(
     monkeypatch.setattr(Config, "get_int", lambda self, path: 2)
     scenario = _load_scenario(_write(tmp_path, _GAP, '"1.0 "'))
     with pytest.raises(AssertionError, match="get_int a -> 2") as e:
-        test_scenario(_GAP, scenario)
+        _check_scenario(_GAP, scenario)
     assert not isinstance(e.value, _GetterGap)
 
 
@@ -994,7 +998,7 @@ def _run_tree_case(
     path.write_text(_TREE_SCENARIO.format(hocon=hocon_text, extra=extra), encoding="utf-8")
     if lightbend is not None:
         (expected_dir / f"{stem}-expected.json").write_text(lightbend, encoding="utf-8")
-    test_scenario(stem, _load_scenario(path))
+    _check_scenario(stem, _load_scenario(path))
 
 
 def test_lightbend_file_is_found_by_the_whole_stem(tmp_path: Path) -> None:

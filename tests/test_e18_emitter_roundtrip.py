@@ -13,26 +13,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
+import fetched
 
 import hocon
 from hocon import from_map
 
 _FIXTURES = Path(__file__).parent / "conformance" / "testdata" / "emitter-roundtrip"
 
-pytestmark = pytest.mark.skipif(
-    not _FIXTURES.is_dir(),
-    reason="emitter-roundtrip corpus not synced — run `make testdata`",
-)
-
 _CASES = sorted(p.stem for p in _FIXTURES.glob("*.json")) if _FIXTURES.is_dir() else []
 
 
-def test_corpus_holds_fixtures() -> None:
-    assert _CASES, "corpus directory exists but holds no fixtures"
-
-
-@pytest.mark.parametrize("name", _CASES)
+@fetched.parametrize("name", _CASES, fetched.absence(_FIXTURES, pattern="*.json"))
 def test_corpus_round_trip(name: str) -> None:
     tree = json.loads((_FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
     assert isinstance(tree, dict), "fixture is not a JSON object"

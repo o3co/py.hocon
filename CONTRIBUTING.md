@@ -49,7 +49,8 @@ make bench
 The conformance suite (`tests/conformance/`) drives every fixture from
 [o3co/xx.hocon](https://github.com/o3co/xx.hocon) through the parser and compares
 the resolved output against Lightbend-generated expected JSON. Run `make testdata`
-once to fetch the corpus (git-ignored); the suite skips gracefully if it is absent.
+once to fetch the corpus (git-ignored). A suite whose fetched directory is missing
+or empty fails, naming the directory; it never skips.
 
 ## Code Style
 
@@ -85,7 +86,7 @@ is not where a version is decided).
 1. **Release-prep PR** against `main`, with a commit `chore(release): X.Y.Z`
    that renames `## [Unreleased]` in `CHANGELOG.md` to
    `## [X.Y.Z] - YYYY-MM-DD` and opens a new empty `## [Unreleased]` above it.
-   Run `make testdata` first (the conformance suite skips without the corpus;
+   Run `make testdata` first (the conformance suites fail without the corpus;
    release CI fetches xx.hocon `main` at tag time), then `make check`, which
    includes `tests/test_docs.py` (the doc gate: facts in `README.md`
    recomputed from `pyproject.toml` and `docs/spec-compliance.md`).

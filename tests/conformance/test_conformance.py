@@ -36,6 +36,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import fetched
 import pytest
 
 import hocon
@@ -64,10 +65,7 @@ def _load_known_gaps() -> tuple[dict[str, str], dict[str, str]]:
 # pending-step-b cases (skipped, per the xx.hocon runner contract).
 _KNOWN_GAPS, _PENDING_STEP_B = _load_known_gaps()
 
-pytestmark = pytest.mark.skipif(
-    not _EXPECTED.is_dir() or not _CONF.is_dir(),
-    reason="conformance corpus not synced — run `make testdata`",
-)
+_ABSENT = fetched.absence(_EXPECTED, _CONF)
 
 
 def _norm(v: Any) -> Any:
@@ -146,7 +144,7 @@ def _params() -> list:
 _PARAMS = _params()
 
 
-@pytest.mark.parametrize("base,conf,expected", _PARAMS)
+@fetched.parametrize("base,conf,expected", _PARAMS, _ABSENT)
 def test_fixture(base: str, conf: Path, expected: Any) -> None:
     env = _load_env_sidecar(conf)
     cfg = hocon.parse_file(str(conf), env=env)
@@ -159,13 +157,15 @@ def test_corpus_non_empty() -> None:
     assert len(_PARAMS) > 100, "conformance corpus looks too small — run `make testdata`"
 
 
-def _empty_file_fixtures() -> list[Path]:
-    group = _CONF / "empty-file"
-    return sorted(group.glob("*.conf")) if group.is_dir() else []
+_EMPTY_FILE = _CONF / "empty-file"
+_EMPTY_FILES = sorted(_EMPTY_FILE.glob("*.conf")) if _EMPTY_FILE.is_dir() else []
 
 
-@pytest.mark.parametrize(
-    "conf", _empty_file_fixtures(), ids=[p.stem for p in _empty_file_fixtures()]
+@fetched.parametrize(
+    "conf",
+    _EMPTY_FILES,
+    fetched.absence(_EMPTY_FILE, pattern="*.conf"),
+    ids=[p.stem for p in _EMPTY_FILES],
 )
 def test_empty_file_parses_to_empty(conf: Path) -> None:
     """Corrected S3.1 (the prior reject-posture was revoked by xx.hocon E10 on

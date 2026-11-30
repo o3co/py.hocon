@@ -94,8 +94,7 @@ _FIXTURES = Path(__file__).parent / "conformance" / "testdata" / "hocon" / "reso
 )
 def test_o3co_limit_fixture_fails_with_the_limit(name: str) -> None:
     conf = _FIXTURES / f"{name}.conf"
-    if not conf.exists():
-        pytest.skip("fixture not in the synced corpus yet (xx.hocon#143)")
+    assert conf.is_file(), f"{conf.name} is not in the fetched corpus: run `make testdata`"
     with pytest.raises(ResolutionLimitError):
         hocon.parse_file(str(conf), env={})
 
