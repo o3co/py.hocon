@@ -58,7 +58,9 @@ packages = ["src/hocon"]
 testpaths = ["tests"]
 # tests/fetched.py: the shared "a fetched testdata directory is missing or empty"
 # rule, imported by the suites under tests/ and tests/conformance/.
-pythonpath = ["tests"]
+# tools/error_category.py: py.hocon's errors as xx.hocon's error categories, shared
+# by the fixture runners and the differential adapter tools/hocon_json.py.
+pythonpath = ["tests", "tools"]
 markers = [
     "model_corpora: xx.hocon's model corpora (tests/test_model_corpora.py), run in one CI leg",
 ]

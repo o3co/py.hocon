@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import error_category
 import fetched
 import pytest
 
@@ -53,7 +54,6 @@ from hocon.errors import (
     ConfigError,
     NotResolvedError,
     ParseError,
-    ResolutionLimitError,
     ResolveError,
 )
 from hocon.value import HoconArray, HoconObject, HoconScalar, HoconValue
@@ -288,26 +288,10 @@ def _kept_form(v: Val) -> Any:
 
 
 def _category(e: BaseException) -> str | None:
-    """A py.hocon error as a corpora category, or None when it is none of them.
-    py raises an undefined substitution, a cycle and a concatenation of
-    mismatched kinds (Lightbend's WrongType) all as a ResolveError."""
-    msg = str(e)
-    if isinstance(e, ParseError):
-        return "parse"
-    if isinstance(e, ResolutionLimitError):
-        return "ResolutionLimit"
-    if isinstance(e, NotResolvedError):
-        return "NotResolved"
-    # Matched from the start: the rest of the message holds the document's
-    # own keys (the documents are resolved with no origin description).
-    if isinstance(e, ResolveError):
-        if msg.startswith("circular substitution: ${"):
-            return "CycleError"
-        if msg.startswith("could not resolve substitution: ${"):
-            return "ResolveError"
-        if msg.startswith("cannot concatenate "):
-            return "TypeError"
-    return None
+    """A py.hocon error as a corpora category (``tools/error_category.py``; the
+    corpora spell the parse-error category ``parse``), or None when it is none."""
+    c = error_category.category(e)
+    return "parse" if c == error_category.PARSE else c
 
 
 def _getter(cfg: Config, path: str) -> Any:
