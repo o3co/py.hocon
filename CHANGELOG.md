@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.4] - 2026-11-30
+
+**Patch.** A stray `}` at the top level of a document without root braces is
+now a `ParseError`, as in Lightbend, instead of silently dropping the rest of
+the document (#83). Only malformed input changes: every valid config reads
+the same.
+
 ### Fixed
 
 - **A stray `}` at the top level of a document without root braces
@@ -16,11 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `a = foo}bar` and a leading `}` also loaded with everything after the `}`
   dropped. ts.hocon and go.hocon already rejected these. The root's field
   loop stopped at the `}`, and nothing checked that it had reached the end of
-  the document. Such a document
-  is now a `ParseError` `unbalanced close brace '}' with no open brace`, as
-  in Lightbend, at the position of the `}`. This applies to included files too.
-  Documents with root braces were already checked and are unchanged. Only
-  malformed input changes: every valid config reads the same.
+  the document. Such a document is now a `ParseError` `unbalanced close
+  brace '}' with no open brace`, as in Lightbend, at the position of the `}`.
+  This applies to included files too. Documents with root braces were
+  already checked and are unchanged. Only malformed input changes: every
+  valid config reads the same.
 
 ## [1.14.3] - 2026-11-28
 
