@@ -56,6 +56,9 @@ packages = ["src/hocon"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "model_corpora: xx.hocon's model corpora (tests/test_model_corpora.py), run in one CI leg",
+]
 
 [tool.mypy]
 strict = true

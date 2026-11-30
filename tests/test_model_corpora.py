@@ -461,12 +461,19 @@ def _verdict(name: str, failures: list[tuple[str, str]]) -> None:
 
 # ── the corpus ────────────────────────────────────────────────────────────────
 
-# As the other corpus suites: with no corpus fetched at all (a fresh clone,
-# no `make testdata`), skip. Once any of it is fetched, a missing or empty set
-# fails.
-_FETCHED = (_ROOT.parent / "hocon").is_dir() or _ROOT.exists()
-_NO_CORPUS = pytest.mark.skipif(not _FETCHED, reason="no corpus: run `make testdata`")
-_RECORDS = list(_corpus()) if _FETCHED else []
+# Read once, at collection. A missing or empty set, or a malformed record, is
+# not a collection error (a leg that deselects the corpus still collects this
+# module): it fails test_model_corpora_are_readable, naming what is wrong. A
+# missing fetch never passes and never skips.
+_CORPUS_ERROR: str | None = None
+try:
+    _RECORDS = list(_corpus())
+except (OSError, ValueError) as e:
+    _RECORDS, _CORPUS_ERROR = [], str(e)
+
+# The marker the CI legs that do not run the corpus deselect (`-m "not
+# model_corpora"`): .github/workflows/test.yml runs it in one leg.
+_CORPUS = pytest.mark.model_corpora
 
 
 def _params() -> Iterator[Any]:
@@ -479,14 +486,20 @@ def _params() -> Iterator[Any]:
         yield pytest.param(r, id=f"{where}:{r['name']}", marks=marks)
 
 
-@_NO_CORPUS
+@_CORPUS
+def test_model_corpora_are_readable() -> None:
+    assert _CORPUS_ERROR is None, _CORPUS_ERROR
+    assert _RECORDS, f"{_ROOT}: no records: run `make testdata`"
+
+
+@_CORPUS
 def test_record_names_are_unique_and_every_gap_names_one() -> None:
     names = Counter(r["name"] for _, r in _RECORDS)
     assert [n for n, c in names.items() if c > 1] == []
     assert sorted(set(_KNOWN_GAPS) - set(names)) == [], "known gaps naming no published record"
 
 
-@_NO_CORPUS
+@_CORPUS
 @pytest.mark.parametrize("record", list(_params()))
 def test_model_corpus_record(record: dict[str, Any]) -> None:
     _verdict(record["name"], _record_failures(record))
