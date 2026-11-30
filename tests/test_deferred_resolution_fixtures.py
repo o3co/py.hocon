@@ -21,9 +21,11 @@ sets it explicitly anyway).
 
 Success trees are compared against the Lightbend-generated
 ``expected/deferred-resolution/<stem>-expected.json`` ground truth when present
-(falling back to the in-YAML ``expect.json`` hint), using the same ``_norm``
-canonicalization as ``tests/conformance/test_conformance.py`` (local copy —
-importing across test modules is avoided).
+(the whole stem; falling back to the in-YAML ``expect.json``), as JSON values
+with their types and keys (``_tree``). Per the fixture conventions' runner
+contract, a resolved success scenario with neither, or with both and they
+differ, is a fixture fault (``_FixtureFault``); an expected tree on an
+unresolved result fails unless the scenario states ``isResolved: false``.
 
 py.hocon has zero runtime dependencies, so the scenarios are loaded with a
 purpose-built mini-YAML reader instead of PyYAML. Supported subset (all the
@@ -79,8 +81,16 @@ class _YamlSubsetError(ValueError):
 
 
 class _TreeMismatch(AssertionError):
-    """The resolved tree differs from the expected one (the only failure a
-    known gap may have)."""
+    """The resolved tree differs from the expected one, or a tree is expected
+    and the result is unresolved (the only failure a known gap may have)."""
+
+
+class _FixtureFault(Exception):
+    """The scenario's tree expectation is broken: a resolved success scenario
+    with neither a Lightbend ``-expected.json`` nor a YAML ``json``, or with both
+    and they differ. A fault of the fixture, to be fixed in xx.hocon, not a gap
+    of py: it is not an AssertionError, so no known gap, getter gap or pending
+    alignment accepts it."""
 
 
 _KEY_RE = re.compile(r"[A-Za-z0-9_.\-]+")
@@ -449,21 +459,76 @@ _NUMBER_READS: dict[str, tuple[tuple[str, _Read], ...]] = {
 }
 
 
-def _norm(v: Any) -> Any:
-    """Canonicalize a JSON value for comparison (local copy of
-    tests/conformance/test_conformance.py::_norm — same ecosystem-bench rules:
-    key order ignored, numbers by value, null-valued keys dropped)."""
+def _tree(v: Any) -> Any:
+    """A decoded JSON value tagged with its type, for comparison: key order is
+    ignored and numbers compare by value (``1`` is ``1.0``), but the string
+    ``"1.5"`` is not the number ``1.5``, ``true`` is not ``1``, and a null-valued
+    key is not a missing one."""
     if isinstance(v, dict):
-        return {k: _norm(x) for k, x in v.items() if x is not None}
+        return {k: _tree(x) for k, x in v.items()}
     if isinstance(v, list):
-        return [_norm(x) for x in v]
+        return [_tree(x) for x in v]
     if isinstance(v, bool):
         return ("bool", v)
     if isinstance(v, (int, float)):
-        return ("num", float(v))
+        return ("num", v)
     if v is None:
         return ("null",)
     return ("str", v)
+
+
+def _lightbend_json(expected_dir: Path, stem: str) -> str | None:
+    """The text of the scenario's Lightbend ``<stem>-expected.json`` in
+    ``expected_dir`` (the whole scenario stem), or None when xx.hocon generated
+    none for it."""
+    path = expected_dir / f"{stem}-expected.json"
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _expected_tree(stem: str, expect: dict[str, Any], lightbend: str | None) -> Any:
+    """The tree a success scenario expects (``_tree``-tagged): Lightbend's
+    ``-expected.json`` when xx.hocon generated one, else the YAML
+    ``expect.json``, or None when there is neither. Both, with different
+    values, is a _FixtureFault."""
+    from_yaml = _tree(json.loads(expect["json"])) if "json" in expect else None
+    if lightbend is None:
+        return from_yaml
+    from_file = _tree(json.loads(lightbend))
+    if from_yaml is not None and from_yaml != from_file:
+        raise _FixtureFault(
+            f"{stem}: the fixture disagrees with itself (fix it in xx.hocon): "
+            f"Lightbend -expected.json is {from_file}, expect.json is {from_yaml}"
+        )
+    return from_file
+
+
+def _tree_mismatch(
+    stem: str, expect: dict[str, Any], cfg: Config, lightbend: str | None
+) -> _TreeMismatch | None:
+    """The tree comparison of a success scenario's result (fixture conventions,
+    "Per-impl test runner contract"): none when the scenario states
+    ``isResolved: false``; a _FixtureFault for a resolved result with no
+    expected tree; a mismatch for an unresolved result where a tree is expected
+    (whether or not the scenario says ``isResolved: true``) or a resolved tree
+    that differs."""
+    if expect.get("isResolved") is False:
+        return None
+    want = _expected_tree(stem, expect, lightbend)
+    if want is None:
+        if cfg.is_resolved():
+            raise _FixtureFault(
+                f"{stem}: a resolved success scenario with no Lightbend -expected.json "
+                "and no expect.json: nothing checks its tree"
+            )
+        return None
+    if not cfg.is_resolved():
+        return _TreeMismatch(
+            f"{stem}: a tree is expected, but the result is unresolved\n want: {want}"
+        )
+    got = _tree(json.loads(cfg._render_json_for_test()))
+    if got != want:
+        return _TreeMismatch(f"{stem}: JSON tree mismatch\n got:  {got}\n want: {want}")
+    return None
 
 
 def _is_category(err: ConfigError, want: str) -> bool:
@@ -562,19 +627,7 @@ def _validate_success(
         assert cfg.is_resolved() is expect["isResolved"], (
             f"{stem}: is_resolved() = {cfg.is_resolved()}, want {expect['isResolved']}"
         )
-    mismatch: _TreeMismatch | None = None
-    if cfg.is_resolved():
-        expected_file = _DR_EXPECTED / f"{stem}-expected.json"
-        raw = (
-            expected_file.read_text(encoding="utf-8")
-            if expected_file.exists()
-            else expect.get("json")
-        )
-        if raw is not None:
-            got = _norm(json.loads(cfg._render_json_for_test()))
-            want = _norm(json.loads(raw))
-            if got != want:
-                mismatch = _TreeMismatch(f"{stem}: JSON tree mismatch\n got:  {got}\n want: {want}")
+    mismatch = _tree_mismatch(stem, expect, cfg, _lightbend_json(_DR_EXPECTED, stem))
     # Getters run before a tree mismatch is raised, so a known gap's getters
     # are still checked.
     misses: list[tuple[str, str]] = []
@@ -781,7 +834,13 @@ expect:
 _INT_DOUBLE = '    - { path: "a", expectInt: 1 }\n    - { path: "a", expectDouble: 1.0 }'
 
 
-def _write(dir_: Path, stem: str, value: str, getters: str = _INT_DOUBLE, extra: str = "") -> Path:
+def _write(
+    dir_: Path, stem: str, value: str, getters: str = _INT_DOUBLE, extra: str | None = None
+) -> Path:
+    # extra defaults to the tree of `a = value` as the YAML json (a resolved
+    # success scenario needs a tree expectation; dr62-dr72 have Lightbend's).
+    if extra is None:
+        extra = f'  json: |\n    {{"a": {value}}}\n'
     path = dir_ / f"{stem}.yaml"
     path.write_text(
         _NUMBER_SCENARIO.format(value=value, getters=getters, extra=extra), encoding="utf-8"
@@ -792,16 +851,16 @@ def _write(dir_: Path, stem: str, value: str, getters: str = _INT_DOUBLE, extra:
 @pytest.mark.parametrize(
     ("getters", "extra", "match"),
     [
-        ('    - { path: "a", expectLong: 1 }', "", "unsupported getter assertion keys"),
-        ('    - { path: "a", probe: long, expectError: TypeError }', "", "unsupported probe"),
-        ('    - { path: "a", probe: int, expectInt: 1 }', "", "probe goes with expectError"),
-        ('    - { path: "a", expectInt: 1, expectDouble: 1.0 }', "", "sets one expect key"),
+        ('    - { path: "a", expectLong: 1 }', None, "unsupported getter assertion keys"),
+        ('    - { path: "a", probe: long, expectError: TypeError }', None, "unsupported probe"),
+        ('    - { path: "a", probe: int, expectInt: 1 }', None, "probe goes with expectError"),
+        ('    - { path: "a", expectInt: 1, expectDouble: 1.0 }', None, "sets one expect key"),
         (_INT_DOUBLE, "  expectLong: 1\n", "unsupported expect keys"),
     ],
     ids=["getter-key", "probe", "probe-without-error", "two-expects", "expect-key"],
 )
 def test_unknown_key_fails_the_run(
-    tmp_path: Path, getters: str, extra: str, match: str
+    tmp_path: Path, getters: str, extra: str | None, match: str
 ) -> None:
     # A key the runner does not know fails, never skips (the fixture "1" passes
     # every known assertion).
@@ -850,15 +909,15 @@ def test_getter_gap_with_its_fixture_is_a_typed_gap(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("value", "extra", "match"),
     [
-        ('"1.0"', "", "but missed \\[\\]"),
-        ('"1.0x"', "", "but missed \\["),
+        ('"1.0"', None, "but missed \\[\\]"),
+        ('"1.0x"', None, "but missed \\["),
         ('"1.0 "', '  json: |\n    {"a": "x"}\n', "JSON tree mismatch"),
         ('"1.0 " ]', "", "unexpected error at step"),
     ],
     ids=["gap-closed", "more-misses", "tree-mismatch", "step-error"],
 )
 def test_getter_gap_other_failures_fail_the_run(
-    tmp_path: Path, value: str, extra: str, match: str
+    tmp_path: Path, value: str, extra: str | None, match: str
 ) -> None:
     # Fewer misses than listed (the gap closed), more, a tree mismatch or a
     # step error is not the gap.
@@ -878,6 +937,177 @@ def test_getter_gap_read_missing_another_way_fails_the_run(
     with pytest.raises(AssertionError, match="get_int a -> 2") as e:
         test_scenario(_GAP, scenario)
     assert not isinstance(e.value, _GetterGap)
+
+
+# ─── runner self-checks: the tree comparison (fixture conventions' runner contract) ──
+# Mirrors ts.hocon's synthetic cases (#272) and go.hocon's (#251): the
+# Lightbend file when xx.hocon generated one, else the YAML json; both must
+# agree; a resolved scenario with neither fails; a scenario that wants its
+# result unresolved is not compared; an unresolved result where a tree is
+# expected fails the comparison; the comparison keeps types and keys.
+
+_TREE_SCENARIO = """\
+description: a tree-comparison self-check
+
+sources:
+  receiver:
+    parseString: |
+      {hocon}
+
+build:
+  - {{ op: take, source: receiver, as: r0 }}
+  - {{ op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }}
+
+expect:
+  outcome: success
+{extra}"""
+_RESOLVED = 'a = "1.0"'
+_UNRESOLVED = "a = ${m}"
+
+
+@pytest.fixture
+def _expected_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    d = tmp_path / "expected"
+    d.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "_DR_EXPECTED", d)
+    return d
+
+
+def _run_tree_case(
+    dir_: Path,
+    expected_dir: Path,
+    hocon_text: str,
+    *,
+    json_text: str | None = None,
+    is_resolved: bool | None = None,
+    lightbend: str | None = None,
+    stem: str = "dr99-tree",
+) -> None:
+    """Write a scenario resolving ``hocon_text`` (with this YAML json and
+    isResolved, and this Lightbend -expected.json, each if given) and run it."""
+    extra = ""
+    if is_resolved is not None:
+        extra += f"  isResolved: {str(is_resolved).lower()}\n"
+    if json_text is not None:
+        extra += f"  json: |\n    {json_text}\n"
+    path = dir_ / f"{stem}.yaml"
+    path.write_text(_TREE_SCENARIO.format(hocon=hocon_text, extra=extra), encoding="utf-8")
+    if lightbend is not None:
+        (expected_dir / f"{stem}-expected.json").write_text(lightbend, encoding="utf-8")
+    test_scenario(stem, _load_scenario(path))
+
+
+def test_lightbend_file_is_found_by_the_whole_stem(tmp_path: Path) -> None:
+    (tmp_path / "dr98-a-b-expected.json").write_text("{}", encoding="utf-8")
+    assert _lightbend_json(tmp_path, "dr98-a") is None
+    assert _lightbend_json(tmp_path, "dr98-a-b") == "{}"
+
+
+@pytest.mark.parametrize(
+    ("hocon_text", "json_text", "is_resolved", "lightbend"),
+    [
+        (_RESOLVED, None, None, '{"a": "1.0"}'),
+        (_RESOLVED, '{"a": "1.0"}', None, None),
+        (_RESOLVED, '{"a":"1.0"}', None, '{\n  "a" : "1.0"\n}\n'),
+        (_UNRESOLVED, None, None, None),
+        (_UNRESOLVED, None, False, None),
+        (_UNRESOLVED, None, False, '{"a": "x"}'),
+        ("a = 1.0", None, None, '{"a": 1}'),
+    ],
+    ids=[
+        "only-file-matching", "only-yaml-matching", "both-equal-as-values",
+        "neither-unresolved", "wants-unresolved", "wants-unresolved-with-a-file",
+        "numbers-by-value",
+    ],
+)
+def test_tree_comparison_passes(
+    tmp_path: Path,
+    _expected_dir: Path,
+    hocon_text: str,
+    json_text: str | None,
+    is_resolved: bool | None,
+    lightbend: str | None,
+) -> None:
+    _run_tree_case(
+        tmp_path, _expected_dir, hocon_text,
+        json_text=json_text, is_resolved=is_resolved, lightbend=lightbend,
+    )
+
+
+@pytest.mark.parametrize(
+    ("hocon_text", "json_text", "is_resolved", "lightbend", "match"),
+    [
+        (_RESOLVED, None, None, '{"a": "2.0"}', "JSON tree mismatch"),
+        (_RESOLVED, '{"a": "2.0"}', None, None, "JSON tree mismatch"),
+        (_UNRESOLVED, None, None, '{"a": "x"}', "a tree is expected, but the result is unresolved"),
+        (_UNRESOLVED, '{"a": "x"}', None, None, "a tree is expected, but the result is unresolved"),
+        # The comparison keeps JSON types and key presence.
+        ('a = "1.5"', None, None, '{"a": 1.5}', "JSON tree mismatch"),
+        ("a = 1", None, None, '{"a": true}', "JSON tree mismatch"),
+        (_RESOLVED, None, None, '{"a": "1.0", "b": null}', "JSON tree mismatch"),
+    ],
+    ids=[
+        "only-file-differing", "only-yaml-differing", "unresolved-with-a-file",
+        "unresolved-with-a-yaml-json", "number-for-a-number-string", "bool-for-a-number",
+        "null-for-a-missing-key",
+    ],
+)
+def test_tree_comparison_mismatch(
+    tmp_path: Path,
+    _expected_dir: Path,
+    hocon_text: str,
+    json_text: str | None,
+    is_resolved: bool | None,
+    lightbend: str | None,
+    match: str,
+) -> None:
+    # A mismatch is _TreeMismatch, the failure a _KNOWN_GAPS entry accepts.
+    with pytest.raises(_TreeMismatch, match=match):
+        _run_tree_case(
+            tmp_path, _expected_dir, hocon_text,
+            json_text=json_text, is_resolved=is_resolved, lightbend=lightbend,
+        )
+
+
+def test_tree_expected_and_isresolved_true_on_an_unresolved_result(
+    tmp_path: Path, _expected_dir: Path
+) -> None:
+    with pytest.raises(AssertionError, match="is_resolved\\(\\) = False, want True"):
+        _run_tree_case(
+            tmp_path, _expected_dir, _UNRESOLVED, is_resolved=True, lightbend='{"a": "x"}'
+        )
+
+
+@pytest.mark.parametrize(
+    ("hocon_text", "json_text", "lightbend", "match"),
+    [
+        (_RESOLVED, None, None, "nothing checks its tree"),
+        (_RESOLVED, '{"a": "1.0"}', '{"a": "1"}', "the fixture disagrees with itself"),
+        ('a = "1"', '{"a": "1"}', '{"a": 1}', "the fixture disagrees with itself"),
+    ],
+    ids=["neither-resolved", "both-differing", "both-a-string-and-a-number"],
+)
+@pytest.mark.parametrize("listed", ["none", "pending-alignment"])
+def test_tree_fixture_fault_is_no_gap(
+    tmp_path: Path,
+    _expected_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hocon_text: str,
+    json_text: str | None,
+    lightbend: str | None,
+    match: str,
+    listed: str,
+) -> None:
+    # A fixture fault is not an AssertionError: no _KNOWN_GAPS or _GETTER_GAPS
+    # xfail (which accept only their own classes) and no _PENDING_ALIGNMENT
+    # entry (which wraps AssertionErrors) can accept it.
+    assert not issubclass(_FixtureFault, AssertionError)
+    if listed == "pending-alignment":
+        monkeypatch.setitem(_PENDING_ALIGNMENT, "dr99-tree", "a stand-in")
+    with pytest.raises(_FixtureFault, match=match):
+        _run_tree_case(
+            tmp_path, _expected_dir, hocon_text, json_text=json_text, lightbend=lightbend
+        )
 
 
 # ─── programmatic companions the YAML schema cannot express (fixture README) ───
