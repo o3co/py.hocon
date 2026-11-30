@@ -18,7 +18,7 @@ import pytest
 import hocon
 from hocon._internal.resolver.merge import Overlay
 from hocon._internal.resolver.substituted import Substituted
-from hocon._internal.resolver.values import Obj, Scalar, Slot, Subst, Val
+from hocon._internal.resolver.values import Obj, Scalar, Slot, Subst, Unresolved, Val
 
 _RING = (
     "a0 = {k1 = 1} ${?a1} {y = ${?a1}} ${?a1}\n"
@@ -150,3 +150,48 @@ def test_the_two_chain_fold_copies_agree() -> None:
         lazy.chain = bulk.chain = True
         by_key = {k: _form(lazy.get_field(k)) for k in lazy.field_keys()}
         assert {k: _form(s) for k, s in bulk.fields.items()} == by_key
+
+
+def _child() -> Obj:
+    return Obj({"x": Slot("x", [Scalar("1", "number", False)], ("k", "x"))})
+
+
+def _two_joins(top: list[Val], bottom: list[Val]) -> tuple[Overlay, Slot]:
+    # Two layers of one concatenation, each with its own slot for k.
+    upper = Slot("k", top, ("u", "k"))
+    lower = Slot("k", bottom, ("l", "k"))
+    ov = Overlay([Obj({"k": upper}), Obj({"k": lower})])
+    ov.chain = True
+    return ov, upper
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["get_field", "fields"])
+def test_a_join_of_entries_already_below_keeps_the_joining_slot(bulk: bool) -> None:
+    # §10.2 item 9, per join: the joining slot holds every (inert) entry of
+    # the result below, so the join adds nothing and is the joining slot
+    # itself, not a synthesized merge.
+    child = _child()
+    ov, upper = _two_joins([child], [child])
+    got = ov.fields["k"] if bulk else ov.get_field("k")
+    assert got is upper
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["get_field", "fields"])
+@pytest.mark.parametrize("case", ["kept", "not-inert", "not-below"])
+def test_a_join_that_adds_something_is_folded(bulk: bool, case: str) -> None:
+    # The skip applies only when the joining slot keeps nothing unresolved
+    # and holds the same inert entries as the result below; otherwise the
+    # join is folded into a synthesized slot at the joining object's path.
+    child = _child()
+    if case == "kept":
+        top: list[Val] = [child, Unresolved(Subst(("m",), False))]
+        bottom: list[Val] = [child]
+    elif case == "not-inert":
+        held = Obj({"x": Slot("x", [Subst(("m",), False)], ("k", "x"))})  # not inert
+        top, bottom = [held], [held]
+    else:
+        top, bottom = [child], [_child()]  # an equal object, another instance
+    ov, upper = _two_joins(top, bottom)
+    got = ov.fields["k"] if bulk else ov.get_field("k")
+    assert got is not None and got is not upper
+    assert got.synth and got.path == upper.path
