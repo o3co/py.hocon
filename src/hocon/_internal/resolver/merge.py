@@ -202,19 +202,39 @@ class Overlay(Obj):
             return self._fields.get(k)
         if k in self._cache:
             return self._cache[k]
-        # Each layer in turn, top first, until the fold stops (F2). The loop
-        # stays in this frame (a fold step returns before the next layer is
-        # asked), so a nested overlay costs one frame per level.
-        fold: _Fold | None = None  # made at the first slot: most layers miss
+        # Each layer in turn, top first, until the fold stops (F2). The fold
+        # step is written out here, not called (it is _Fold.add's, which
+        # _fold_all uses): a nested overlay costs one frame per level, and a
+        # call at the leaf would cost a level of nesting.
+        first: Slot | None = None
+        st: Stack = []
+        # §10.2 item 9: every entry folded so far, by identity, and whether a
+        # value kept unresolved was met.
+        seen: dict[int, Val] = {}
+        kept = False
+        owned = False
         for layer in self.layers:
             f = layer.get_field(k)
             if f is None:
                 continue
-            if fold is None:
-                fold = _Fold()
-            if fold.add(f):
+            fs = f.stack
+            if first is None:
+                first, st = f, fs
+            elif not kept and _folded_already(fs, seen):
+                # §10.2 item 9: a layer whose stack holds only inert entries
+                # already in the fold (the field entries two §5.5 wrappers of
+                # one object share, say) adds nothing.
+                continue
+            else:
+                if not owned:
+                    st, owned = list(st), True
+                st = fold_into(st, fs)
+            for x in fs:
+                seen[id(x)] = x
+            kept = kept or any(isinstance(x, Unresolved) for x in fs)
+            if stack_ignores_fallbacks(st):
                 break
-        r = None if fold is None else fold.result(k)
+        r = None if first is None else first if not owned else Slot(k, st, first.path, True)
         self._cache[k] = r
         return r
 
@@ -226,13 +246,21 @@ class Overlay(Obj):
         costs (:func:`_known_keys`) is asked only for the open keys it has,
         by walking whichever is smaller, its keys or the open ones; any other
         layer is asked for the open keys, as a lookup of each would ask it.
-        So no layer costs more here than the lookups would."""
+        So no layer costs more here than the lookups would (a layer met
+        again reuses what was found for it)."""
         folds: dict[str, _Fold] = {}
         open_keys = {k for k in self.field_keys() if k not in self._cache}
+        # Per object, what _known_keys found (the layers hold every object
+        # for the pass, so an id is not reused).
+        known: dict[int, Collection[str] | None] = {}
         for layer in self.layers:
             if not open_keys:
                 break
-            own = _known_keys(layer, len(open_keys))
+            base = _unwrap(layer)
+            if id(base) in known:
+                own = known[id(base)]
+            else:
+                own = known[id(base)] = _known_keys(base, len(open_keys))
             keys: Iterable[str]
             if own is None:
                 keys = list(open_keys)
@@ -420,9 +448,10 @@ def _known_keys(layer: Obj, n_open: int) -> Collection[str] | None:
 
 class _Fold:
     """One key's fold down an overlay's layers, top first (§2.1), for
-    :meth:`Overlay.get_field` and :meth:`Overlay.fields` alike. A key that
-    one layer alone supplies keeps that layer's slot; any other key is a
-    synthesized slot (§3.5)."""
+    :meth:`Overlay._fold_all`: the same step as :meth:`Overlay.get_field`'s
+    loop, which writes it out to keep its frames. A key that one layer alone
+    supplies keeps that layer's slot; any other key is a synthesized slot
+    (§3.5)."""
 
     __slots__ = ("first", "kept", "owned", "seen", "st")
 

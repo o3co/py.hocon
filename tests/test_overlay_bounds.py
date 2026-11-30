@@ -4,14 +4,17 @@ the layers' keys (§10.2)."""
 
 from __future__ import annotations
 
+import random
 import time
+from typing import Any
 
 import pytest
 
 import hocon
+from hocon._internal.resolver import merge
 from hocon._internal.resolver.merge import Overlay
 from hocon._internal.resolver.substituted import Substituted
-from hocon._internal.resolver.values import Obj, Scalar, Slot, Subst
+from hocon._internal.resolver.values import Obj, Scalar, Slot, Subst, Val
 
 
 def _join(n: int, allow_unresolved: bool) -> str:
@@ -186,18 +189,119 @@ def test_nested_overlays_of_one_wide_object_are_not_listed(
     assert large < 3 * small, (small, large)
 
 
-def test_a_shared_key_nests_as_deep_as_before() -> None:
-    # Each object shares the key k, whose objects fold into a chain of nested
+@pytest.mark.parametrize("deep", [1, 2], ids=["one-level", "two-levels"])
+def test_a_shared_key_nests_as_deep_as_before(deep: int) -> None:
+    # Each object shares a key whose objects fold into a chain of nested
     # overlays, one per object. A lookup through the chain costs one frame
     # per level, as on main: 600 levels resolve (py.hocon#88 review: a fold
     # split into generators cost four frames per level, and failed from
     # about 250).
     n = 600
-    objs = "".join(f"o{i} = {{k = {{a{i} = {i}}}}}\n" for i in range(n))
+    inner = "{a%d = %d}"
+    for _ in range(deep):
+        inner = "{k = " + inner + "}"
+    objs = "".join(f"o{i} = " + inner % (i, i) + "\n" for i in range(n))
     text = objs + "x = " + " ".join(f"${{o{i}}}" for i in range(n)) + "\n"
     cfg = hocon.parse(text, env={}, resolve_substitutions=False)
-    got = cfg.resolve(use_system_environment=False).get_config("x.k")
+    got = cfg.resolve(use_system_environment=False).get_config("x" + ".k" * deep)
     assert got.get_int("a0") == 0 and got.get_int(f"a{n - 1}") == n - 1
+
+
+def test_get_field_folds_in_its_own_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A lookup through nested overlays recurses through get_field; a fold
+    # step called from it (a _Fold) adds a frame at the leaf, which cost a
+    # level of nesting on a shared key two levels deep (987 against main's
+    # 988, py.hocon#91 review). get_field writes the step out.
+    made = [0]
+    orig = merge._Fold.__init__
+
+    def counted(self: Any) -> None:
+        made[0] += 1
+        orig(self)
+
+    monkeypatch.setattr(merge._Fold, "__init__", counted)
+    one = [Scalar("1", "number", False)]
+    def child(i: int) -> Obj:
+        return Obj({f"a{i}": Slot(f"a{i}", one, ("k", f"a{i}"))})
+
+    layers = [Obj({"k": Slot("k", [child(i)], ("k",))}) for i in range(3)]
+    assert Overlay(layers).get_field("k") is not None
+    assert made[0] == 0
+
+
+def test_a_layer_met_again_reuses_its_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The same nested overlay as N layers: its keys are worked out once per
+    # pass, not at each occurrence (py.hocon#91 review).
+    calls = [0]
+    orig = merge._known_keys
+
+    def counted(layer: Obj, n_open: int) -> Any:
+        calls[0] += 1
+        return orig(layer, n_open)
+
+    monkeypatch.setattr(merge, "_known_keys", counted)
+    one = [Scalar("1", "number", False)]
+    top = Obj({f"k{i}": Slot(f"k{i}", [Obj({})], (f"k{i}",)) for i in range(50)})
+    nested = Overlay([Obj({f"k{i}": Slot(f"k{i}", one, (f"k{i}",))}) for i in range(8)])
+    assert len(Overlay([top, *[nested] * 100]).fields) == 50
+    assert calls[0] == 2
+
+
+def _random_layers(rng: random.Random) -> list[Obj]:
+    keys = ["a", "b", "c", "d"]
+    one = Scalar("1", "number", False)
+
+    def value() -> list[Val]:
+        r = rng.random()
+        if r < 0.4:
+            return [one]
+        inner = Obj({"x": Slot("x", [one], ("x",))}, rng.random() < 0.3)
+        return [inner] if r < 0.8 else [inner, one]
+
+    shared = Obj({k: Slot(k, value(), (k,)) for k in rng.sample(keys, rng.randint(1, 4))})
+    doc = Subst(("d",), False)
+    out: list[Obj] = []
+    for _ in range(rng.randint(1, 8)):
+        r = rng.random()
+        if r < 0.3:
+            out.append(Substituted(shared, doc, ("d",)))  # §5.5 wrappers of one object
+        elif r < 0.4:
+            out.append(shared)
+        else:
+            picked = rng.sample(keys, rng.randint(1, 4))
+            out.append(Obj({k: Slot(k, value(), (k,)) for k in picked}, rng.random() < 0.2))
+    return out
+
+
+def _canon(x: Val) -> Any:
+    if isinstance(x, Obj):
+        fields = []
+        for k in x.field_keys():
+            f = x.get_field(k)
+            assert f is not None
+            fields.append((k, [_canon(e) for e in f.stack]))
+        return ("obj", x.flag, fields)
+    if isinstance(x, Scalar):
+        return ("scalar", x.raw, x.value_type)
+    return ("other", type(x).__name__, id(x))
+
+
+def _form(s: Slot | None) -> Any:
+    return None if s is None else (s.synth, [_canon(x) for x in s.stack])
+
+
+def test_the_two_fold_copies_agree() -> None:
+    # get_field writes the fold step out; _fold_all (fields) uses _Fold. On
+    # the same layers both give the same slot for every key: the same
+    # entries in the same order (a folded entry is built anew on each
+    # overlay, so entries are compared by their form).
+    rng = random.Random(88)
+    for _ in range(2000):
+        layers = _random_layers(rng)
+        lazy, bulk = Overlay(list(layers)), Overlay(list(layers))
+        keys = lazy.field_keys()
+        by_key = {k: _form(lazy.get_field(k)) for k in keys}
+        assert {k: _form(s) for k, s in bulk.fields.items()} == by_key
 
 
 def test_a_key_walk_starts_from_fields(monkeypatch: pytest.MonkeyPatch) -> None:
