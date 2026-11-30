@@ -411,11 +411,14 @@ def _record_failures(record: dict[str, Any], budget: float = _BUDGET_S) -> list[
         stop = _CAN_STOP and threading.current_thread() is threading.main_thread()
         if stop:
             old = signal.signal(signal.SIGALRM, _on_alarm)
-            signal.setitimer(signal.ITIMER_REAL, budget)
-        else:
-            faulthandler.dump_traceback_later(4 * budget, exit=True)
         start = time.monotonic()
         try:
+            # Armed inside the try: an expiry at any point is a timed-out
+            # failure, and the handler is always restored.
+            if stop:
+                signal.setitimer(signal.ITIMER_REAL, budget)
+            else:
+                faulthandler.dump_traceback_later(4 * budget, exit=True)
             failures = _mode_failures(mode, record[mode], record["document"])
         except _Timeout:
             failures = [(f"{mode} time: timed-out", f"stopped after {budget} s")]
@@ -459,8 +462,9 @@ def _verdict(name: str, failures: list[tuple[str, str]]) -> None:
 # ── the corpus ────────────────────────────────────────────────────────────────
 
 # As the other corpus suites: with no corpus fetched at all (a fresh clone,
-# no `make testdata`), skip. Once it is fetched, a missing or empty set fails.
-_FETCHED = (_ROOT.parent / "hocon").is_dir()
+# no `make testdata`), skip. Once any of it is fetched, a missing or empty set
+# fails.
+_FETCHED = (_ROOT.parent / "hocon").is_dir() or _ROOT.exists()
 _NO_CORPUS = pytest.mark.skipif(not _FETCHED, reason="no corpus: run `make testdata`")
 _RECORDS = list(_corpus()) if _FETCHED else []
 
