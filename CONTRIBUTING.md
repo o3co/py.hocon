@@ -52,6 +52,11 @@ the resolved output against Lightbend-generated expected JSON. Run `make testdat
 once to fetch the corpus (git-ignored). A suite whose fetched directory is missing
 or empty fails, naming the directory; it never skips.
 
+The Test workflow also runs nightly on `main` (schedule), so a change to
+xx.hocon `main` that breaks this parser shows up within a day. GitHub disables
+scheduled workflows after 60 days without repository activity; if the nightly
+stops, re-enable it in the Actions tab.
+
 ## Code Style
 
 - `mypy --strict` throughout — no untyped defs, no implicit `Any`
