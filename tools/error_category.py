@@ -83,7 +83,10 @@ def category(err: BaseException) -> str | None:
         return PARSE
     if isinstance(err, ConfigError):
         # An array-root document (S3.5) or a getter's value of another type:
-        # Lightbend's WrongType. A missing path (Lightbend's Missing) is none.
-        if "rather than object at file root" in msg or msg.startswith("expected "):
+        # Lightbend's WrongType. A missing path (Lightbend's Missing) is none,
+        # and so is a null value (Lightbend's Null, a Missing).
+        if "rather than object at file root" in msg:
+            return TYPE
+        if msg.startswith("expected ") and not msg.endswith(", got null"):
             return TYPE
     return None
