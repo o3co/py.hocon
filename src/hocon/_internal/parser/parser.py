@@ -91,7 +91,22 @@ class _Parser:
                     remaining.col,
                 )
             return AstArray(arr.items, Pos(t.line, t.col))
-        return self._parse_object(False)
+        # S3.4: an unbraced root ends at EOF. _parse_object(False) also stops
+        # at a `}`, which has no open brace to match here; without this check
+        # everything after it was silently dropped (py.hocon#83). Lightbend:
+        # "unbalanced close brace '}' with no open brace". The loop leaves
+        # only at eof or rbrace, so anything left here is that `}`.
+        root = self._parse_object(False)
+        self._skip("newline")
+        remaining = self._peek()
+        if remaining.kind != "eof":
+            assert remaining.kind == "rbrace", remaining.kind
+            raise ParseError(
+                "unbalanced close brace '}' with no open brace",
+                remaining.line,
+                remaining.col,
+            )
+        return root
 
     def _peek(self, offset: int = 0) -> Token:
         idx = self.pos + offset
