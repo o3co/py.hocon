@@ -20,6 +20,7 @@ record.
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import re
 import signal
@@ -296,12 +297,14 @@ def _category(e: BaseException) -> str | None:
         return "ResolutionLimit"
     if isinstance(e, NotResolvedError):
         return "NotResolved"
-    if isinstance(e, ResolveError) and "internal:" not in msg:
-        if re.search(r"circular substitution|part of a cycle", msg):
+    # Matched from the start: the rest of the message holds the document's
+    # own keys (the documents are resolved with no origin description).
+    if isinstance(e, ResolveError):
+        if msg.startswith("circular substitution: ${"):
             return "CycleError"
-        if "could not resolve substitution" in msg:
+        if msg.startswith("could not resolve substitution: ${"):
             return "ResolveError"
-        if "cannot concatenate" in msg:
+        if msg.startswith("cannot concatenate "):
             return "TypeError"
     return None
 
@@ -319,15 +322,10 @@ def _getter(cfg: Config, path: str) -> Any:
         if str(e).startswith("expected scalar at "):  # Lightbend's WrongType
             return {"error": "TypeError"}
         raise
-    # The scalar get_string read, with its type: on an unresolved result, the
-    # getters' own probe (a path through a kept stack's top object is not in
-    # the public tree get_value reads).
-    if cfg.is_resolved():
-        node = cfg.get_value(path)
-    else:
-        kind, node = cfg._probe(path)
-        assert kind == "value", f"get_string read {s!r} but the probe says {kind}"
-    assert isinstance(node, HoconScalar)
+    # The scalar get_string read, with its type, read the way it reads it
+    # (on an unresolved result, through the getters' probe).
+    node = cfg._require_scalar(path)
+    assert node.raw == s, f"get_string read {s!r}, the scalar there is {node.raw!r}"
     return {"value": _scalar(node.raw, node.value_type)}
 
 
@@ -404,14 +402,18 @@ _CAN_STOP = hasattr(signal, "setitimer")
 
 def _record_failures(record: dict[str, Any], budget: float = _BUDGET_S) -> list[tuple[str, str]]:
     """The failed checks of a record, both modes. A mode past ``budget`` fails:
-    it is stopped where the OS has an interval timer (not Windows), and timed
-    after the fact elsewhere."""
+    where the OS has an interval timer (not Windows) it is stopped and the
+    record fails; elsewhere a mode that ends late fails, and one still running
+    at 4 × ``budget`` ends the whole run (faulthandler, with its traceback),
+    so it never hangs."""
     out: list[tuple[str, str]] = []
     for mode in _MODES:
         stop = _CAN_STOP and threading.current_thread() is threading.main_thread()
         if stop:
             old = signal.signal(signal.SIGALRM, _on_alarm)
             signal.setitimer(signal.ITIMER_REAL, budget)
+        else:
+            faulthandler.dump_traceback_later(4 * budget, exit=True)
         start = time.monotonic()
         try:
             failures = _mode_failures(mode, record[mode], record["document"])
@@ -421,6 +423,8 @@ def _record_failures(record: dict[str, Any], budget: float = _BUDGET_S) -> list[
             if stop:
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, old)
+            else:
+                faulthandler.cancel_dump_traceback_later()
         if time.monotonic() - start > budget and not any(
             f.endswith("timed-out") for f, _ in failures
         ):
