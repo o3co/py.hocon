@@ -117,7 +117,9 @@ def _expected_category(base: str) -> str:
     """The category the fixture's sidecar names (or its override's). A missing
     or unknown category is a fault of the fixture, never a gap."""
     if base in _IMPL_OVERRIDE_ERRORS:
-        assert not (_EXPECTED / (base + ".error")).exists(), (
+        assert not any(
+            (_EXPECTED / (base + suffix)).exists() for suffix in (".error", "-expected-error.json")
+        ), (
             f"{base}: xx.hocon has a sidecar now; remove the _IMPL_OVERRIDE_ERRORS entry"
         )
         return _IMPL_OVERRIDE_ERRORS[base]
