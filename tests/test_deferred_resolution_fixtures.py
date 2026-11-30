@@ -38,15 +38,9 @@ corpus uses, verified by inspection; anything else raises ``_YamlSubsetError``):
 - double-quoted strings (minimal ``\\``-escape handling) and plain scalars
   typed as int / float / true / false / null / string
 
-Error-category mapping for py.hocon (fixture README §"Error category mapping"):
-``ParseError`` → ``hocon.ParseError``; ``ResolveError`` → ``hocon.ResolveError``;
-``NotResolved`` → ``hocon.NotResolvedError``; ``TypeError`` → a concatenation
-type error (a ``ResolveError`` whose message starts "cannot concatenate", raised
-while parsing or resolving, S10.4 / S10.13; py has no subclass for it) or a
-wrong-type ``ConfigError`` from ``parse`` / ``extract`` (an array root, "expected
-<type> at …"), not "path not found" (Lightbend's Missing) nor NotResolved;
-``CycleError`` → ``ResolveError`` (py has no dedicated cycle class — explicitly
-allowed by the dr06/dr18 fixture notes).
+Error categories: py.hocon's error is mapped onto the scenario's ``errorCategory``
+(and a getter's ``expectError``) by ``tools/error_category.py``, the one mapping
+the fixture runners and the differential adapter share, and must be equal.
 """
 
 from __future__ import annotations
@@ -58,11 +52,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import error_category
 import fetched
 import pytest
 
 import hocon
-from hocon import Config, ConfigError, NotResolvedError, ParseError, ResolveError
+from hocon import Config, ConfigError, ParseError, ResolveError
 
 _HERE = Path(__file__).parent
 _DR_YAML = _HERE / "conformance" / "testdata" / "hocon" / "deferred-resolution"
@@ -406,31 +401,6 @@ def _run_scenario(
 
 # ─── expectation validation ────────────────────────────────────────────────────
 
-_CATEGORY_TYPES: dict[str, tuple[type[BaseException], ...]] = {
-    "ParseError": (ParseError,),
-    "ResolveError": (ResolveError,),
-    "NotResolved": (NotResolvedError,),
-    "TypeError": (ResolveError, ConfigError),
-    "CycleError": (ResolveError,),
-}
-
-# py's concatenation type errors (merge._string_concat_error / _same_kind_error)
-# are ResolveErrors told apart by their message; any other ResolveError (a
-# cycle, an undefined substitution, an internal error) is not a TypeError. The
-# ConfigErrors a step raises are parse's array root and extract's get_config:
-# only their wrong-type forms count.
-_TYPE_ERROR_MARK = "cannot concatenate "
-
-
-def _is_type_error(err: Exception) -> bool:
-    msg = str(err)
-    if isinstance(err, ResolveError):
-        return msg.startswith(_TYPE_ERROR_MARK)
-    if isinstance(err, ConfigError) and not isinstance(err, NotResolvedError):
-        return msg.startswith("expected ") or "rather than object at file root" in msg
-    return False
-
-
 # The runner fails on a key it does not know, so a fixture that asserts
 # something new cannot pass by being skipped.
 _EXPECT_KEYS = {
@@ -529,15 +499,6 @@ def _tree_mismatch(
     return None
 
 
-def _is_category(err: ConfigError, want: str) -> bool:
-    """A getter's error is the fixture's NotResolved or TypeError (Lightbend's
-    WrongType: a ConfigError that is not NotResolvedError and not "path not
-    found")."""
-    if want == "NotResolved":
-        return isinstance(err, NotResolvedError)
-    return not isinstance(err, NotResolvedError) and str(err).startswith("expected ")
-
-
 def _number_misses(
     cfg: Config, path: str, probe: str, check: Callable[[Any], bool], want: str
 ) -> list[tuple[str, str]]:
@@ -578,7 +539,9 @@ def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> list[tuple[str,
         if probe is not None:
             return _number_misses(
                 cfg, path, probe,
-                lambda got: isinstance(got, ConfigError) and _is_category(got, want), want,
+                lambda got: isinstance(got, ConfigError)
+                and error_category.category(got) == want,
+                want,
             )
         # The string getter, as the fixture conventions' "Getter assertions"
         # probe (Lightbend's getString): NotResolved for a kept value it
@@ -589,7 +552,7 @@ def _assert_getter(stem: str, cfg: Config, g: dict[str, Any]) -> list[tuple[str,
             cfg.get_string(path)
         err = e.value
         where = f"{stem}: getter {path!r}: {err!r}"
-        assert _is_category(err, want), where
+        assert error_category.category(err) == want, where
         if want == "TypeError":
             assert str(err).startswith("expected scalar at "), where
         return []
@@ -660,15 +623,11 @@ def _validate_error(
             f"{stem}: error at step {idx}, want {expect['errorAt']} (err={err!r})"
         )
     category = expect["errorCategory"]
-    assert category in _CATEGORY_TYPES, f"{stem}: unknown errorCategory {category!r}"
-    assert isinstance(err, _CATEGORY_TYPES[category]), (
-        f"{stem}: expected {category} ({_CATEGORY_TYPES[category]}), "
-        f"got {type(err).__name__}: {err}"
+    assert category in error_category.CATEGORIES, f"{stem}: unknown errorCategory {category!r}"
+    got = error_category.category(err)
+    assert got == category, (
+        f"{stem}: expected {category}, got {got} ({type(err).__name__}: {err})"
     )
-    if category == "TypeError":
-        assert _is_type_error(err), (
-            f"{stem}: expected a type error, got {type(err).__name__}: {err}"
-        )
     if "errorContains" in expect:
         assert expect["errorContains"] in str(err), (
             f"{stem}: message {str(err)!r} lacks substring {expect['errorContains']!r}"

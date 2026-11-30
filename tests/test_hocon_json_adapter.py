@@ -193,7 +193,35 @@ def test_cli_parse_error_record(tmp_path: Path) -> None:
     assert r.returncode == 3
     rec = json.loads(r.stdout)
     assert "__error__" in rec
-    assert set(rec["__error__"]) >= {"type", "message"}
+    assert set(rec["__error__"]) >= {"type", "message", "category"}
+    assert rec["__error__"]["category"] == "ParseError"
+
+
+@pytest.mark.parametrize(
+    "text,category",
+    [
+        ("a = ${b}\nb = ${a}\n", "CycleError"),
+        ("a = ${missing}\n", "ResolveError"),
+        ("a = [1]\nb = ${a} x\n", "TypeError"),
+        ("[1, 2]\n", "TypeError"),
+    ],
+)
+def test_cli_error_record_category(tmp_path: Path, text: str, category: str) -> None:
+    # The record carries the error category (xx.hocon resolution-model §0)
+    # from tools/error_category.py, which the differential driver compares.
+    conf = tmp_path / "err.conf"
+    conf.write_text(text, encoding="utf-8")
+    r = _run([str(conf)])
+    assert r.returncode == 3, r.stdout
+    assert json.loads(r.stdout)["__error__"]["category"] == category
+
+
+def test_cli_error_record_unreadable_file(tmp_path: Path) -> None:
+    # A file that is not there is a load-time failure: ParseError (§0), as
+    # Lightbend's IO.
+    r = _run([str(tmp_path / "absent.conf")])
+    assert r.returncode == 3
+    assert json.loads(r.stdout)["__error__"]["category"] == "ParseError"
 
 
 def test_cli_empty_file_emits_empty_object(tmp_path: Path) -> None:

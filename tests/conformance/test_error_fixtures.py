@@ -13,17 +13,16 @@ fixtures two ways (see xx.hocon ``docs/fixture-conventions.md``):
   S13a.3, env-var-list ev03 S13c.3 / ev12a S13c.5, path-expr-whitespace pw06
   S11.7 (trailing dot), unquoted-starts us15 S8.6/E8.
 
-Three fixtures carry NO sidecar because Lightbend silently accepts them, yet
-the o3co strict-spec posture requires rejection; each sibling pins them via a
-per-impl override list (``IMPL_OVERRIDE_ERRORS`` in ts, ``KNOWN_LIGHTBEND_QUIRKS``
-in rs) and this harness mirrors that with ``_IMPL_OVERRIDE_ERRORS``:
-ce05-object-plus-scalar (E5, S10.13) and ir03/ir04 (E9, S12.5).
+Each sidecar names the error category (xx.hocon resolution-model §0): the
+``Category`` line of a ``.error``, the ``category`` of a legacy JSON. py.hocon's
+error is mapped onto the categories by ``tools/error_category.py``, the one
+mapping every runner shares, and the category must be equal. A sidecar without a
+category is a fault of the fixture.
 
-Error-class strictness mirrors ts.hocon's per-family pinning (rs.hocon has a
-single error type and asserts bare failure): concat-errors / env-var-list /
-self-ref-lookback pin ``ResolveError``; include-reservation pins ``ParseError``;
-every other family accepts any of ``(ParseError, ResolveError, ConfigError)``,
-matching the siblings' bare ``toThrow()`` / ``is_err()`` posture.
+Two fixtures carry NO sidecar because Lightbend silently accepts them, yet the
+o3co strict-spec posture requires rejection (E9, S12.5): ir03 / ir04, pinned in
+``_IMPL_OVERRIDE_ERRORS`` with the category they must fail with, as ts
+(``IMPL_OVERRIDE_ERRORS``) and rs (``KNOWN_LIGHTBEND_QUIRKS``) pin them.
 
 Held out of this harness:
 
@@ -38,14 +37,15 @@ error fixture.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
+import error_category
 import fetched
 import pytest
 
 import hocon
-from hocon import ConfigError, ParseError, ResolveError
 
 _HERE = Path(__file__).parent
 _TESTDATA = _HERE / "testdata"
@@ -54,49 +54,28 @@ _CONF = _TESTDATA / "hocon"
 
 _ABSENT = fetched.absence(_EXPECTED, _CONF)
 
-_ANY_ERROR: tuple[type[Exception], ...] = (ParseError, ResolveError, ConfigError)
-
-# Per-family expected error class, keyed by the fixture group directory.
-# Families absent from this map assert the broad _ANY_ERROR tuple (siblings
-# assert bare failure there). Mirrors ts.hocon: concat-errors.test.ts /
-# env-var-list.test.ts / s13a13-self-ref-lookback.test.ts pin ResolveError;
-# include-reservation.test.ts pins ParseError.
-_FAMILY_ERROR: dict[str, tuple[type[Exception], ...]] = {
-    # S3.5/S14b.1: ar01/ar02 are top-level array roots (ConfigError at the
-    # Config boundary); ar03 is the include variant (ResolveError naming the
-    # included file). Never a ParseError — the documents are valid syntax.
-    "array-root": (ConfigError, ResolveError),
-    "concat-errors": (ResolveError,),
-    "env-var-list": (ResolveError,),
-    "include-reservation": (ParseError,),
-    # S1.2.4: a raw control in a quoted string must fail in the lexer, not
-    # later (qc07's key exists, so only the lexer can reject it).
-    "quoted-control": (ParseError,),
-    "self-ref-lookback": (ResolveError,),
+# E9 Lightbend-silent-accept quirks: no sidecar on disk, rejection is still
+# normative (xx.hocon docs/fixture-conventions.md §Lightbend quirks), with the
+# category each must fail with.
+_IMPL_OVERRIDE_ERRORS: dict[str, str] = {
+    # `include.foo = 1`
+    "include-reservation/ir03-include-dot-foo-equals": error_category.PARSE,
+    # `a = { include.bar = 1 }`
+    "include-reservation/ir04-include-nested-object": error_category.PARSE,
 }
 
-# E5 / E9 Lightbend-silent-accept quirks: no sidecar on disk, rejection is
-# still normative (xx.hocon docs/fixture-conventions.md §Lightbend quirks).
-_IMPL_OVERRIDE_ERRORS = (
-    "concat-errors/ce05-object-plus-scalar",  # E5 — `a = { b: 1 } x` (S10.13)
-    "include-reservation/ir03-include-dot-foo-equals",  # E9 — `include.foo = 1` (S12.5)
-    "include-reservation/ir04-include-nested-object",  # E9 — `a = { include.bar = 1 }` (S12.5)
-)
+# Known gaps: py.hocon fails the fixture with another category than its
+# sidecar's, as (the category py gives, why). The test then xfails, and only
+# while py gives exactly that category: the category wanted fails the run (the
+# gap closed: remove the entry), and so does any other outcome. The category
+# given is a real one: an error of no category (an internal error, a crash) is
+# never a gap. An entry whose fixture is not on disk fails the run. None are open.
+_CATEGORY_GAPS: dict[str, tuple[str, str]] = {}
 
-# Known gaps: the sidecar demands an error, but py.hocon accepts the input.
-# Each is a strict xfail, so an XPASS (the gap closed) fails the run for
-# triage; an entry whose fixture is not on disk has no effect. None are open:
-# the #67 window's resolution layer (xx.hocon docs/resolution-model.md) closed
-# io19 (#115) and rq01–rq16 / rq29 / rq40 (#123).
-_KNOWN_GAPS: dict[str, str] = {}
-
-# On-disk error-fixture census at the time of writing (guard floor):
-#   13 legacy -expected-error.json  (cycle, test13, st-err01–11)
-# + 22 .error sidecars             (ce×12, ev×2, ir×5, pw×1, sr×1, us×1)
-# +  3 per-impl overrides          (ce05, ir03, ir04)
-# quoted-control qc01–qc08 (xx.hocon#130) add 8 more once xx main carries
-# them; the floor stays at the pre-#130 census so CI keeps passing until then.
-_ERROR_FIXTURE_FLOOR = 38
+# On-disk error-fixture census at the time of writing (guard floor): the
+# fixtures with a sidecar under expected/ (legacy JSON and .error) and the
+# per-impl overrides, 149 at xx.hocon#153.
+_ERROR_FIXTURE_FLOOR = 149
 
 
 def _discover() -> list[str]:
@@ -115,8 +94,7 @@ def _discover() -> list[str]:
                 # `-expected.error` is the E12 scenario naming — excluded above,
                 # filtered again here so a future group reusing it stays out.
                 bases.add(rel[: -len(".error")])
-    for base in _IMPL_OVERRIDE_ERRORS:
-        bases.add(base)
+    bases.update(_IMPL_OVERRIDE_ERRORS)
     return sorted(base for base in bases if (_CONF / (base + ".conf")).exists())
 
 
@@ -135,33 +113,61 @@ def _load_env_sidecar(conf: Path) -> dict[str, str]:
     return env
 
 
+def _expected_category(base: str) -> str:
+    """The category the fixture's sidecar names (or its override's). A missing
+    or unknown category is a fault of the fixture, never a gap."""
+    if base in _IMPL_OVERRIDE_ERRORS:
+        assert not any(
+            (_EXPECTED / (base + suffix)).exists() for suffix in (".error", "-expected-error.json")
+        ), (
+            f"{base}: xx.hocon has a sidecar now; remove the _IMPL_OVERRIDE_ERRORS entry"
+        )
+        return _IMPL_OVERRIDE_ERRORS[base]
+    legacy = _EXPECTED / (base + "-expected-error.json")
+    if legacy.exists():
+        got = json.loads(legacy.read_text(encoding="utf-8")).get("category")
+    else:
+        lines = (_EXPECTED / (base + ".error")).read_text(encoding="utf-8").split("\n")
+        got = lines[1][len("Category: ") :] if lines[1].startswith("Category: ") else None
+    assert got in error_category.CATEGORIES, (
+        f"{base}: the sidecar names no error category ({got!r}) — a fault of the fixture"
+    )
+    return got
+
+
 def _params() -> list:
-    params = []
-    for base in _discover():
-        conf = _CONF / (base + ".conf")
-        family = base.rsplit("/", 1)[0] if "/" in base else ""
-        excs = _FAMILY_ERROR.get(family, _ANY_ERROR)
-        marks = []
-        if base in _KNOWN_GAPS:
-            # Only "DID NOT RAISE" is the known gap: any other exception (an
-            # error of the wrong class, a crash) still fails the run.
-            marks.append(
-                pytest.mark.xfail(
-                    strict=True, raises=pytest.fail.Exception, reason=_KNOWN_GAPS[base]
-                )
-            )
-        params.append(pytest.param(base, conf, excs, id=base, marks=marks))
-    return params
+    return [pytest.param(base, _CONF / (base + ".conf"), id=base) for base in _discover()]
 
 
 _PARAMS = _params()
 
 
-@fetched.parametrize("base,conf,excs", _PARAMS, _ABSENT)
-def test_error_fixture(base: str, conf: Path, excs: tuple[type[Exception], ...]) -> None:
+@fetched.parametrize("base,conf", _PARAMS, _ABSENT)
+def test_error_fixture(base: str, conf: Path) -> None:
+    want = _expected_category(base)
     env = _load_env_sidecar(conf)
-    with pytest.raises(excs):
+    with pytest.raises(Exception) as excinfo:
         hocon.parse_file(str(conf), env=env)
+    got = error_category.category(excinfo.value)
+    gap = _CATEGORY_GAPS.get(base)
+    if gap is not None:
+        assert got != want, f"{base}: gives {want} now; remove its _CATEGORY_GAPS entry"
+        assert got == gap[0], (
+            f"{base}: known gap gives {gap[0]}, now {got}: {excinfo.value!r}"
+        )
+        pytest.xfail(f"{base}: {want} wanted, py gives {got} ({gap[1]})")
+    assert got == want, (
+        f"{base}: want {want}, got {got} — {type(excinfo.value).__name__}: {excinfo.value}"
+    )
+
+
+def test_category_gaps_are_on_disk() -> None:
+    missing = sorted(set(_CATEGORY_GAPS) - set(b for b in _discover()))
+    assert not missing, f"_CATEGORY_GAPS entries with no fixture: {missing}"
+    untyped = sorted(
+        b for b, (given, _) in _CATEGORY_GAPS.items() if given not in error_category.CATEGORIES
+    )
+    assert not untyped, f"_CATEGORY_GAPS entries not naming the category py gives: {untyped}"
 
 
 def test_error_corpus_non_empty() -> None:
