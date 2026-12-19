@@ -613,7 +613,7 @@ pure-Python のため、コンパイル / V8 系の sibling (go / rs / ts) よ�
 
 ### HOCON 実装
 
-[pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** と 2026-10-16 に比較。
+[pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** と 2026-12-19 に比較。py.hocon の列は **v1.14.4** の内容です。
 
 | 機能 | py.hocon | pyhocon v0.3.63 |
 | --- | :---: | :---: |
@@ -647,10 +647,11 @@ pure-Python のため、コンパイル / V8 系の sibling (go / rs / ts) よ�
 | 対応 Python バージョン | 3.11+ | 3.7–3.12（classifiers。`python_requires` の指定なし） |
 | 実行時の依存 | なし（標準ライブラリのみ） | `pyparsing>=3.0.0`。`Duration` extra では `python-dateutil` も |
 
-fixture 単位の準拠は別に計測しています。2026-07-15 のライブラリ横断スナップショット
-([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md))
-では、上の表と同じ pyhocon 0.3.63 が spec corpus 134 件中 106 件 (79.1%)、Lightbend suite
-8/16 を通過し、当時 v1.8.0 の py.hocon は 134/134 と 14/16 でした。
+fixture 単位の準拠は別に計測しています。2026-12-19 のライブラリ横断スナップショット
+([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)、
+py.hocon v1.14.4 が固定している fixture corpus で計測) では、上の表と同じ pyhocon 0.3.63 が
+spec corpus 173 件中 129 件 (74.6%)、Lightbend suite 8/16 を通過し、py.hocon v1.14.4 は
+173/173 と 14/16 でした。
 
 ## 仕様準拠
 
@@ -669,8 +670,8 @@ held-out の Lightbend 2 件 (`test01`、`test03`) は JVM system property
 非 JVM パーサーはこの 2 件を通せません。現在のコーパスで測り直すには
 `make testdata && make test` を実行します。ライブラリ横断のスナップショット
 ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)、
-2026-07-15 計測。当時のコーパス 134 件と、そこでの Lightbend suite の数え方で 14/16) でも、
-py.hocon は go.hocon / rs.hocon と同値です。
+2026-12-19 に v1.14.4 で計測。そのリリースが固定している 173 件のコーパスと、そこでの
+Lightbend suite の数え方で 14/16) でも、py.hocon は go.hocon / rs.hocon / ts.hocon と同値です。
 
 ## 関連プロジェクト
 

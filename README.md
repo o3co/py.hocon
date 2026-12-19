@@ -630,7 +630,7 @@ in under 20 ms. If you parse very large configs on a hot path, cache the resulti
 
 ### HOCON Implementation
 
-Verified against [pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** on 2026-10-16.
+Verified against [pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** on 2026-12-19; the py.hocon column describes **v1.14.4**.
 
 | Feature | py.hocon | pyhocon v0.3.63 |
 | --- | :---: | :---: |
@@ -664,10 +664,11 @@ Verified against [pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** on 2
 | Supported Python versions | 3.11+ | 3.7–3.12 (classifiers; no `python_requires`) |
 | Runtime dependencies | None (pure stdlib) | `pyparsing>=3.0.0`, plus `python-dateutil` for the `Duration` extra |
 
-Fixture-level conformance is measured separately. In the 2026-07-15 cross-library
+Fixture-level conformance is measured separately. In the 2026-12-19 cross-library
 snapshot ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)),
-pyhocon 0.3.63, the version compared above, passed 106 of 134 spec-corpus fixtures
-(79.1%) and 8/16 of the Lightbend suite; py.hocon, then at v1.8.0, passed 134/134 and 14/16.
+taken against the fixture corpus that py.hocon v1.14.4 pins, pyhocon 0.3.63, the version
+compared above, passed 129 of 173 spec-corpus fixtures (74.6%) and 8/16 of the Lightbend
+suite; py.hocon v1.14.4 passed 173/173 and 14/16.
 
 ## Spec Compliance
 
@@ -686,8 +687,9 @@ properties (`${?java.version}` / `${?user.home}`), which resolve only inside a
 JVM, so every non-JVM parser holds these two out. Run `make testdata && make test` to
 re-measure against the current corpus. The cross-library snapshot in
 [xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)
-(measured 2026-07-15, with that day's corpus of 134 and its own count of the
-Lightbend suite, 14/16) shows py.hocon at parity with go.hocon and rs.hocon.
+(measured 2026-12-19 at v1.14.4, with the 173-fixture corpus that release pins and its own
+count of the Lightbend suite, 14/16) shows py.hocon at parity with go.hocon, rs.hocon and
+ts.hocon.
 
 ## Related Projects
 
