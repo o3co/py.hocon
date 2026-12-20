@@ -482,6 +482,11 @@ from hocon import (
 )
 ```
 
+`.file` は `ParseError` と `ResolveError` の両方にありますが、多くのエラーでは `None` です。
+`parse_file` は値を入れず、include 先のファイル内のエラーはそのファイルでの行と列を返しますが、
+ファイル名は返しません。include が見つからない場合と循環した場合は、ファイル名を `.path` と
+メッセージに入れ、行と列は 0 です。
+
 | 型 | 発生する場面 |
 |------|------|
 | `ParseError` | 字句解析・構文解析中の構文エラー (行と列を含む) |
@@ -607,6 +612,52 @@ pure-Python のため、コンパイル / V8 系の sibling (go / rs / ts) よ�
 20 ms 未満でパースできます。ホットパスで巨大な設定を扱う場合は `Config` をキャッシュ
 してください。
 
+## 比較
+
+✅ 完全サポート / ⚠️ 部分的 / ❌ 非対応
+
+### HOCON 実装
+
+[pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** と 2026-12-19 に比較。py.hocon の列は **v1.14.4** の内容です。
+
+| 機能 | py.hocon | pyhocon v0.3.63 |
+| --- | :---: | :---: |
+| 代入（`${path}`、自己参照を含む） | ✅ | ✅ |
+| オプショナル代入（`${?path}`） | ✅ | ✅ |
+| 環境変数フォールバック | ✅ | ✅ |
+| Include（`include "file"` / `file(...)`） | ✅ | ✅ |
+| 拡張子なしの include（`include "app"` → `.conf` / `.json` / `.properties`） | ✅ | ❌（パスをそのまま開く） |
+| `include required(...)` | ✅ | ✅ |
+| `include url(...)` | ❌（設計上の判断 — [既知の制限](#既知の制限) を参照） | ✅ |
+| `include package(...)` | ⚠️（`package("id", "file")` はファイルシステム規約で探す。インストール済みの Python パッケージには独自の `package_resolver` が必要 — [既知の制限](#既知の制限) を参照） | ✅（`package("pkg:path")`: インストール済みの Python パッケージを `importlib` で探す） |
+| glob include（`include "conf.d/*.conf"`、HOCON.md 外） | ❌（パターンをそのままのパスとして読むので、required でない include は何も読み込まず、`required(...)` ではファイルが見つからないエラーになる） | ✅ |
+| `.properties` の include | ✅ | ⚠️（HOCON として読むため、HOCON としても正しいファイルしか読めない） |
+| include の循環検出 | ✅ | ❌（循環すると `RecursionError` になる） |
+| オブジェクト / 配列の連結 | ✅ | ✅ |
+| `+=` 追記 | ✅ | ⚠️（`a += [x]` は要素 1 つの追加ではなく配列の連結になる。スカラーを渡すと値が置き換わるか例外になる） |
+| Duration パース（`30s`、`5m`） | ✅（`get_duration`） | ⚠️（クォートなしの整数値のみ。パース時に `timedelta`、`python-dateutil` があれば `relativedelta` へ変換） |
+| Period パース（`2w`、`3mo`、`1y`） | ✅（`get_period`） | ⚠️（月と年には `Duration` extra の `python-dateutil` が必要。パース時に変換） |
+| バイトサイズパース（`512MB`） | ✅（`get_bytes`） | ❌（文字列のまま） |
+| 遅延解決（parse / `with_fallback` / resolve） | ✅ | ✅ |
+| `dict` から設定を作る | ✅（`from_map`） | ✅（`ConfigFactory.from_dict`） |
+| dict 形式のアクセス（`cfg["a.b"]`） | ✅（読み取り専用の `Mapping`） | ✅（`OrderedDict` のサブクラス） |
+| その場での変更（`put` / `pop`） | ❌（`Config` には変更用の API がない。`from_map` + `with_fallback` で重ねる） | ✅ |
+| 型付き decode（dataclass / Pydantic v2） | ✅（`cfg.decode(cls)`） | ❌ |
+| 行 / 列を持つエラー | ✅（`ParseError` / `ResolveError` が `.line` / `.col` を持つ。include 先のファイル内のエラーはそのファイルでの行 / 列を返すが、ファイル名は返さない。include が見つからない場合と循環した場合はファイル名を返し、行は持たない） | ⚠️（構文エラーは `lineno` / `col` を持つ pyparsing の例外。代入エラーの行 / 列はメッセージ内のみ） |
+| HOCON への書き出し | ✅（`render_hocon()`） | ✅（`HOCONConverter.to_hocon`） |
+| JSON / YAML / .properties への変換 | ⚠️（JSON は `json.dumps(cfg.to_object())`。YAML と .properties は別ツールの [hocon2](https://github.com/o3co/hocon2) CLI） | ✅（`HOCONConverter`） |
+| コマンドラインツール | ❌（別ツールの [hocon2](https://github.com/o3co/hocon2) CLI を使う） | ✅（`pyhocon`: HOCON → JSON / YAML / .properties / HOCON） |
+| フォーマットアダプタ（env、`.env`、TOML、YAML、JSON5、JSONC、.properties） | ✅（[フォーマットアダプタ](#フォーマットアダプタ) を参照） | ❌ |
+| 型ヒント（`py.typed`） | ✅ | ❌ |
+| 対応 Python バージョン | 3.11+ | 3.7–3.12（classifiers。`python_requires` の指定なし） |
+| 実行時の依存 | なし（標準ライブラリのみ）。optional の YAML アダプタ（`yaml` extra）では `ruamel.yaml>=0.18` | `pyparsing>=3.0.0`。`Duration` extra では `python-dateutil` も |
+
+fixture 単位の準拠は別に計測しています。2026-12-19 のライブラリ横断スナップショット
+([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)、
+py.hocon v1.14.4 が固定している fixture corpus で計測) では、上の表と同じ pyhocon 0.3.63 が
+spec corpus 173 件中 129 件 (74.6%)、Lightbend suite 8/16 を通過し、py.hocon v1.14.4 は
+173/173 と 14/16 でした。
+
 ## 仕様準拠
 
 [Lightbend HOCON 仕様](https://github.com/lightbend/config/blob/main/HOCON.md)への
@@ -624,8 +675,8 @@ held-out の Lightbend 2 件 (`test01`、`test03`) は JVM system property
 非 JVM パーサーはこの 2 件を通せません。現在のコーパスで測り直すには
 `make testdata && make test` を実行します。ライブラリ横断のスナップショット
 ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)、
-2026-07-15 計測。当時のコーパス 134 件と、そこでの Lightbend suite の数え方で 14/16) でも、
-py.hocon は go.hocon / rs.hocon と同値です。
+2026-12-19 に v1.14.4 で計測。そのリリースが固定しているコーパスを、スナップショット側の
+数え方で spec corpus 173 件・Lightbend suite 16 件と数え、py.hocon は 173/173 と 14/16) でも、py.hocon は go.hocon / rs.hocon / ts.hocon と同値です。
 
 ## 関連プロジェクト
 
