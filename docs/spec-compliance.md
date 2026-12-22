@@ -122,8 +122,8 @@ Citation shorthand used on `tests:` lines:
   tests: error: subst-tokenize/st-err06
   status: ✅
 - **S1.2.6** Unpaired UTF-16 surrogate codepoint in `\uXXXX` escape — §Unchanged from JSON (L118)
-  out-of-scope: intentional language-natural divergence. Java (Lightbend reference) silently accepts unpaired surrogates because Java strings are 16-bit code-unit sequences; Rust `char` and Go `rune` cannot represent them and reject. xx.hocon conformance fixtures cannot cover this case. Each implementation follows its language's string-type constraints.
-  tests: —
+  out-of-scope: intentional language-natural divergence. Java (Lightbend reference) silently accepts unpaired surrogates because Java strings are 16-bit code-unit sequences; Rust `char` and Go `rune` cannot represent them and reject. xx.hocon conformance fixtures cannot cover this case. Each implementation follows its language's string-type constraints. py keeps an unpaired one as a lone code unit; a high + low pair is not unpaired and decodes to one character (xx.hocon#134).
+  tests: tests/test_issue134_surrogate_pair.py
   status: ➖
 - **S1.3** Value types: string, number, object, array, boolean, null — §Unchanged from JSON (L119)
   tests: smoke: test_parse_scalars_and_nesting; corpus: test04 (incidental — all six value types)

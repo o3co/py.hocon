@@ -66,10 +66,11 @@ def _own_weight(v: Val) -> int:
 
 
 def _utf8_length(text: str) -> int:
-    """UTF-8 bytes of ``text``. The lexer keeps a ``\\uXXXX`` surrogate as its
-    own code unit: a surrogate pair counts as the 4 bytes of the character it
-    encodes, and a lone surrogate as the 3 bytes of U+FFFD, as UTF-16 text
-    encoders (ts, go) count it. Never raises."""
+    """UTF-8 bytes of ``text``. A string can hold surrogate code units (the
+    lexer keeps an unpaired ``\\uXXXX``, and two can meet in a concatenation):
+    a high-low pair counts as the 4 bytes of the character it encodes, and any
+    other surrogate as the 3 bytes of U+FFFD, as UTF-16 text encoders (ts, go)
+    count it. Never raises."""
     try:
         return len(text.encode("utf-8"))
     except UnicodeEncodeError:
