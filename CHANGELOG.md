@@ -266,6 +266,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Workaround** if a tangled optional cycle is rejected: break the cycle
   (most such webs resolve to nothing anyway).
 
+- **BREAKING (spec fix): a surrogate-pair escape in a quoted string is one
+  character** ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).
+  `a = "\uD83D\uDE00"` now gives the one character U+1F600, as in Lightbend.
+  It gave two lone UTF-16 code units, which UTF-8 cannot encode, and which did
+  not match the same character written raw (`${x."\uD83D\uDE00"}` failed to
+  resolve against the key `"😀"`). This applies wherever a quoted
+  string can appear: values, keys, `${"..."}` paths and `include "..."`. An
+  unpaired surrogate is still kept as a lone code unit (S1.2.6).
+  **Workaround**: none is needed to read the character; code that compared a
+  value with the two code units compares it with the character instead.
+
 ### Fixed
 
 - **A stray `}` at the top level of a document without root braces

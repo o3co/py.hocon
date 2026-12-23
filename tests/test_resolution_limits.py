@@ -141,11 +141,11 @@ def test_region_charges_the_chain_when_armed() -> None:
 
 
 def test_escaped_surrogates_are_weighed_without_error() -> None:
-    # A JSON-escaped emoji is kept as a surrogate pair, and a lone ``\ud800``
-    # as its own code unit; weighing either inside a region (t is read while
+    # A JSON-escaped emoji is one character, and a lone ``\ud800`` is kept as
+    # its own code unit; weighing either inside a region (t is read while
     # the r/t break is armed) must not raise UnicodeEncodeError.
     src = 'r = ${?t}\nt = [${?r}, ${s}, ${l}]\ns = "\\ud83d\\ude00"\nl = "\\ud800"\n'
-    assert hocon.parse(src, env={}).to_object()["t"] == ["\ud83d\ude00", "\ud800"]
+    assert hocon.parse(src, env={}).to_object()["t"] == ["\U0001f600", "\ud800"]
 
 
 def test_utf8_length_of_surrogates() -> None:

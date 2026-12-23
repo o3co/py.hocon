@@ -412,13 +412,18 @@ class _Lexer:
                     if not _is_hex4(hex_digits):
                         raise ParseError("invalid unicode escape", open_line, esc_col)
                     code = int(hex_digits, 16)
-                    # Accept all \uXXXX escapes including surrogate code units
-                    # (0xD800–0xDFFF): Python str, like JS/Java, can hold lone
-                    # surrogates via surrogatepass. Intentional divergence from
-                    # rs.hocon (Rust char cannot represent surrogates).
-                    value += _from_char_code(code)
                     for _ in range(4):
                         self._advance()
+                    # A surrogate pair is one character (xx.hocon#134). An
+                    # unpaired surrogate is kept as a lone code unit, which a
+                    # Python str can hold (S1.2.6).
+                    if 0xD800 <= code <= 0xDBFF:
+                        low = self._peek_low_surrogate()
+                        if low is not None:
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                            for _ in range(6):
+                                self._advance()
+                    value += chr(code)
                 else:
                     raise ParseError(f"unknown escape sequence: \\{esc}", open_line, esc_col)
             else:
@@ -427,6 +432,17 @@ class _Lexer:
             raise ParseError("unterminated string", open_line, open_col)
         self._advance()  # consume closing '"'
         return value
+
+    def _peek_low_surrogate(self) -> int | None:
+        """The low surrogate a ``\\uXXXX`` escape at the current position
+        decodes to, or None. Consumes nothing."""
+        if self.input[self.pos : self.pos + 2] != "\\u":
+            return None
+        hex_digits = self.input[self.pos + 2 : self.pos + 6]
+        if not _is_hex4(hex_digits):
+            return None
+        code = int(hex_digits, 16)
+        return code if 0xDC00 <= code <= 0xDFFF else None
 
     def _parse_subst_body(self, start_line: int, start_col: int) -> SubstPayload:
         """Parse the body of ``${...}`` (called after ``${`` consumed)."""
@@ -572,12 +588,6 @@ def _is_hex4(s: str) -> bool:
     if len(s) != 4:
         return False
     return all(c in "0123456789abcdefABCDEF" for c in s)
-
-
-def _from_char_code(code: int) -> str:
-    """Mirror JS ``String.fromCharCode``: build a char from a UTF-16 code unit,
-    allowing lone surrogates (Python keeps them via surrogatepass)."""
-    return chr(code)
 
 
 def _json_char(ch: str) -> str:
