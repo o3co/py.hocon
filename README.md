@@ -240,9 +240,9 @@ segments for keys that contain dots (`config.get_string('"a.b".c')`).
 | `get(path, default=None)` | value or `default` | unresolved (`NotResolvedError`) |
 | `config[path]` | value | `KeyError` when missing, `NotResolvedError` when unresolved |
 | `get_string(path)` | `str` | missing, wrong type, or unresolved |
-| `get_number(path)` | `int \| float` | missing, not numeric, or unresolved |
-| `get_int(path)` | `int` | missing, not numeric, or unresolved |
-| `get_float(path)` | `float` | missing, not numeric, or unresolved |
+| `get_number(path)` | `int \| float` | missing, not numeric, out of the float range, or unresolved |
+| `get_int(path)` | `int` | missing, not numeric, out of the float range, or unresolved |
+| `get_float(path)` | `float` | missing, not numeric, out of the float range, or unresolved |
 | `get_boolean(path)` | `bool` | missing, wrong type, or unresolved |
 | `get_duration(path, unit=None)` | `float` | missing, wrong type, invalid duration, or past the float range (E21) |
 | `get_bytes(path, unit=None)` | `float` (`int` in bytes) | missing, wrong type, invalid or negative byte size, or 2^53 bytes or more |
@@ -261,7 +261,10 @@ segments for keys that contain dots (`config.get_string('"a.b".c')`).
 | `render_hocon()` | `str` (HOCON text) | unresolved |
 
 `get_boolean` also accepts `yes`/`no` and `on`/`off`. `get_number` returns an
-`int` for integral lexemes and a `float` otherwise.
+`int` for integral lexemes and a `float` otherwise. Text that overflows the
+float range (for example the quoted string `"1e999"`) is not numeric and
+raises `ConfigError` from all three numeric getters, as do `get_duration` and
+`get_bytes`.
 
 `Config` implements `collections.abc.Mapping` over its top-level keys:
 iteration, `len(cfg)`, `dict(cfg)`, `**cfg`, `items()` / `values()` all work.

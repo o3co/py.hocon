@@ -706,7 +706,7 @@ Citation shorthand used on `tests:` lines:
   tests: tests/test_spec_numeric_conversion.py (TestS17TypeConversion)
   status: ✅
 - **S17.3** string → number (JSON rules) — §Automatic type conversions (L1238)
-  tests: tests/test_spec_numeric_conversion.py (TestS17TypeConversion: get_int/get_number/get_float on quoted numbers)
+  tests: tests/test_spec_numeric_conversion.py (TestS17TypeConversion: get_int/get_number/get_float on quoted numbers); tests/test_issue72_nonfinite_number.py (text past the float range, e.g. quoted "1e999", is a ConfigError, never float('inf') or OverflowError)
   status: ✅
 - **S17.4** string → bool: `true`/`yes`/`on`/`false`/`no`/`off` — §Automatic type conversions (L1239)
   tests: tests/test_spec_numeric_conversion.py (TestS17TypeConversion: all six spellings)
