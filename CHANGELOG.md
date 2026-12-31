@@ -113,7 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Inputs that now error** (as in Lightbend 1.4.10, the oracle since
   xx.hocon#141), with workarounds:
   - A required `${a}` whose target was removed by an undefined optional
-    (`a = 1`, `a = ${?unset}`, `b = ${a}`), including through an include and
+    (`a = ${?unset}`, `b = ${a}`), including through an include and
     through a path (`${x.y}`), and an included object over
     `a = ${missing}` in the including file (#123, #115). Before, the
     reference was dropped silently. **Workaround**: `${?a}`, or give the
