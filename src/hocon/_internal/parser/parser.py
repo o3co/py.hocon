@@ -347,6 +347,41 @@ class _Parser:
         return segments, first_was_quoted
 
     def _parse_include(self) -> AstField:
+        """Parse an include up to its end: it has one `(` and one `)` per
+        `required`, `file` and `package`, and a newline, `,`, `}` or the end of
+        the document follows (xx.hocon#129)."""
+        start = self.pos
+        include = self._parse_include_argument()
+        pos = include.pos
+        still_open = int(include.required) + int(include.qualifier.kind != "bare")
+        used = self.tokens[start : self.pos]
+        opening = [c for t in used if t.kind == "unquoted" for c in t.value if c in "()"]
+        if opening != ["("] * still_open:
+            raise ParseError(
+                "expected one '(' after each include qualifier", pos.line, pos.col
+            )
+
+        # `))` lexes as one token, `) )` as two; `)x` closes nothing.
+        after = self._peek()
+        while after.kind == "unquoted" and after.value.strip(")") == "":
+            if len(after.value) > still_open:
+                raise ParseError(
+                    "unexpected ')' after the include", after.line, after.col + still_open
+                )
+            still_open -= len(after.value)
+            self._advance()
+            after = self._peek()
+        desc = f'unquoted "{after.value}"' if after.kind == "unquoted" else after.kind
+        if still_open > 0:
+            raise ParseError(
+                f"expected ')' to close the include, got {desc}", after.line, after.col
+            )
+        if after.kind not in ("newline", "rbrace", "eof", "comma"):
+            raise ParseError(f"unexpected token after include path: {desc}", after.line, after.col)
+        return AstField([], include, False, pos)
+
+    def _parse_include_argument(self) -> AstInclude:
+        """Parse an include up to its last quoted string."""
         p = self._current_pos()
         self._skip("newline")
         t = self._peek()
@@ -386,7 +421,7 @@ class _Parser:
             ):
                 consume_package_token = inner_prefix == ""
                 qualifier, path = self._parse_package_args(consume_package_token)
-                return self._make_include_field(qualifier, path, True, p)
+                return AstInclude(qualifier, path, True, p)
 
             if (
                 inner_prefix == "file"
@@ -400,7 +435,7 @@ class _Parser:
                 if inner_prefix == "":
                     self._advance()
                 path = self._parse_quoted_path_skip_wrapper(t)
-                return self._make_include_field(IncludeQualifier("file"), path, True, p)
+                return AstInclude(IncludeQualifier("file"), path, True, p)
 
             if (
                 inner_prefix == ""
@@ -429,34 +464,29 @@ class _Parser:
                 )
 
             path = self._parse_quoted_path_skip_wrapper(t)
-            return self._make_include_field(IncludeQualifier("bare"), path, True, p)
+            return AstInclude(IncludeQualifier("bare"), path, True, p)
 
         # ---- bare include "path" ----
         if t.kind == "string":
             path = self._advance().value
-            return self._make_include_field(IncludeQualifier("bare"), path, False, p)
+            return AstInclude(IncludeQualifier("bare"), path, False, p)
 
         # ---- file(...) qualifier ----
         if t.kind == "unquoted" and (t.value == "file(" or t.value == "file"):
             self._advance()
             path = self._parse_quoted_path_skip_wrapper(t)
-            return self._make_include_field(IncludeQualifier("file"), path, False, p)
+            return AstInclude(IncludeQualifier("file"), path, False, p)
 
         # ---- package(...) qualifier ----
         if t.kind == "unquoted" and (t.value == "package(" or t.value.startswith("package(")):
             qualifier, path = self._parse_package_args()
-            return self._make_include_field(qualifier, path, False, p)
+            return AstInclude(qualifier, path, False, p)
 
         if t.kind == "unquoted" and (t.value == "url" or t.value.startswith("url(")):
             raise ParseError("include url(...) is not supported", t.line, t.col)
         if t.kind == "unquoted" and (t.value == "classpath" or t.value.startswith("classpath(")):
             raise ParseError("include classpath(...) is not supported", t.line, t.col)
         raise ParseError(f"expected include path, got {t.kind}", t.line, t.col)
-
-    def _make_include_field(
-        self, qualifier: IncludeQualifier, path: str, required: bool, pos: Pos
-    ) -> AstField:
-        return AstField([], AstInclude(qualifier, path, required, pos), False, pos)
 
     def _parse_quoted_path_skip_wrapper(self, err_tok: Token) -> str:
         while self._is_include_wrapper_token(self._peek()):
@@ -468,14 +498,6 @@ class _Parser:
             desc = f'unquoted "{tok.value}"' if tok.kind == "unquoted" else tok.kind
             raise ParseError(f"expected quoted include path, got {desc}", tok.line, tok.col)
         path = self._advance().value
-        while self._peek().kind == "unquoted" and (
-            self._peek().value == ")" or self._peek().value == "))"
-        ):
-            self._advance()
-        after = self._peek()
-        if after.kind not in ("newline", "rbrace", "eof", "comma"):
-            desc = f'unquoted "{after.value}"' if after.kind == "unquoted" else after.kind
-            raise ParseError(f"unexpected token after include path: {desc}", after.line, after.col)
         return path
 
     def _is_include_wrapper_token(self, tok: Token) -> bool:
@@ -519,9 +541,6 @@ class _Parser:
                 pkg_tok.col,
             )
         file_path = self._advance().value
-
-        while self._peek().kind not in ("newline", "rbrace", "eof", "comma"):
-            self._advance()
 
         return IncludeQualifier("package", identifier), file_path
 
