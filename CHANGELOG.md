@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nesting, 60 lines that each hold a substitution load faster than before.
 - **`b = ${x}` was lost when two or more later lines added to `b`.** With
   `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1` and `b.d = 2` gave
-  `{ c = 1, d = 2 }`; `k` is now there too. This covers later lines without
-  substitutions; other merges of three or more values can still lose the
+  `{ c = 1, d = 2 }`; `k` is now there too. If `${x}` has no value, resolving
+  now fails, as it already did with one such line. This covers later lines
+  without substitutions; other merges of three or more values can still lose the
   lowest ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
 - **A value had a wrong reference path when its file was included under a
   key.** With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the
