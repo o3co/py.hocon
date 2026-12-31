@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.5] - 2027-01-01
+
+**Patch.** Some configs silently got a wrong value: most notably, what `b =
+${x}` gives was lost when two or more later lines such as `b.c = 1` added to
+`b`. If that `${x}` has no value, such a config now fails, as in Lightbend,
+instead of loading without it. Not all such cases are fixed: other merges of
+three or more values can still lose the lowest
+([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)). Nested
+objects merged over each other no longer take time and memory that double
+with every level of nesting, which let a small file exhaust the memory.
+Where the objects hold substitutions, a document that needs too much of this
+work now fails with a `ResolveError`. No API is added.
+
 ### Fixed
 
 - **Nested objects merged over each other could take time and memory that
