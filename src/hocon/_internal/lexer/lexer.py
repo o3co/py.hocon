@@ -93,50 +93,17 @@ _PLUS_RESERVED = (
     "reserved character '+' outside quotes (quote the key or value to use '+' as text)"
 )
 
-# Digits are ASCII only ([0-9], never \d): Lightbend's number characters are
-# ASCII, so a Unicode digit is text and a '+' after it is reserved.
-# A number mantissa followed by its exponent marker (`1e`, `-1.5E`, `1.e`):
-# the only place an unquoted run may carry a `+`, as the exponent's sign. A
-# '.'-leading run (`.5e`) is text, not a number, and since Lightbend 1.4.10
-# (lightbend/config#861) so is a '-.'-leading run (`-.5e`, xx.hocon#140).
-_EXPONENT_PREFIX_RE = re.compile(r"-?[0-9]+(?:\.[0-9]*)?[eE]")
-
-
 # E8 step 4 (Lightbend Tokenizer.pullNumber): a run that starts like a number
 # consumes the longest prefix of these characters, and that prefix must parse as
 # a Java long / double. If it does not and it holds a `+`, the `+` is reserved.
+# Digits are ASCII only ([0-9], never \d): Lightbend's number characters are
+# ASCII, so a Unicode digit is text and a '+' after it is reserved.
 _NUMBER_LEX_CHARS = frozenset("0123456789.eE+-")
 # The runs that convert to a number: coerce.DECIMAL_NUMBER_RE (kept local: the
 # lexer must not depend on coerce) less a run that starts with "-.", which
 # Lightbend 1.4.10 (lightbend/config#861) no longer converts (xx.hocon#140).
 # Quantifiers do not overlap, so long runs stay linear.
 _JAVA_NUMBER_RE = re.compile(r"(?:-?[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-
-
-def _starts_number(run: str) -> bool:
-    """E8: a run that begins with a digit or ``-`` is number-lexed first
-    (Lightbend reads a leading ``-`` as a number start whatever follows)."""
-    return _is_decimal_digit(run[:1]) or run[:1] == "-"
-
-
-def _greedy_number_lex_rejects(run: str) -> bool:
-    """True when ``run`` starts a number and its greedy number-lex prefix holds
-    a ``+`` but is not a number, e.g. ``1e+5e5`` or ``1e+5.2`` (E8 step 4: an
-    error, not a fallback to text)."""
-    if not _starts_number(run):
-        return False
-    end = 0
-    while end < len(run) and run[end] in _NUMBER_LEX_CHARS:
-        end += 1
-    prefix = run[:end]
-    return "+" in prefix and _JAVA_NUMBER_RE.fullmatch(prefix) is None
-
-
-def _is_exponent_sign(run: str, nxt: str) -> bool:
-    """True when a ``+`` after ``run`` is the sign of a number's exponent
-    (``1e+5``): the run so far is a mantissa plus ``e`` / ``E`` and a digit
-    follows. Any other ``+`` outside quotes is reserved (S8.1, E8)."""
-    return _is_decimal_digit(nxt) and _EXPONENT_PREFIX_RE.fullmatch(run) is not None
 
 
 def _is_unquoted_continue(ch: str, nxt: str) -> bool:
@@ -212,28 +179,13 @@ class _Lexer:
 
             # Substitution ${...} or ${?...}
             if ch == "$" and self._peek(1) == "{":
+                start = self.pos
                 self._advance()
                 self._advance()  # consume '$' and '{'
                 payload = self._parse_subst_body(sl, sc)
-                # Reconstruct canonical value string from segments.
-                parts = []
-                for s in payload.segments:
-                    t = s.text
-                    if (
-                        t == ""
-                        or "." in t
-                        or " " in t
-                        or "\t" in t
-                        or '"' in t
-                        or "\\" in t
-                        or t != t.strip()
-                    ):
-                        escaped = t.replace("\\", "\\\\").replace('"', '\\"')
-                        parts.append(f'"{escaped}"')
-                    else:
-                        parts.append(t)
-                value = ".".join(parts)
-                self._push_subst(payload, value, sl, sc)
+                # The token's text is the source as written, for error messages;
+                # the parser reads the path from the payload.
+                self._push_subst(payload, self.input[start : self.pos], sl, sc)
                 continue
 
             # Triple-quoted string
@@ -272,35 +224,14 @@ class _Lexer:
             # followed by a digit) is admitted here; digit-leading runs are also a
             # single token; numeric coercion happens at the value layer.
             if _is_unquoted_start(ch):
+                plus_allowed_until = self._number_run_end(sl, sc)
                 value = ""
                 while self.pos < len(self.input) and _is_unquoted_continue(
                     self._peek(), self._peek(1)
                 ):
-                    if self._peek() == "+" and not _is_exponent_sign(value, self._peek(1)):
-                        # S8.1 / E8: `+` is reserved outside quotes (the `+=`
-                        # operator); inside a run it may only be an exponent
-                        # sign. `1e+x`, `1+2` and `foo+bar` are errors.
-                        raise ParseError(
-                            _PLUS_RESERVED,
-                            self.line,
-                            self.col,
-                        )
+                    if self._peek() == "+" and self.pos >= plus_allowed_until:
+                        raise ParseError(_PLUS_RESERVED, self.line, self.col)
                     value += self._advance()
-                # A number run that stops at '+=' (`1+= 2`): Lightbend's greedy
-                # number-lex takes the '+' too, so the run is no number.
-                ends_at_plus = (
-                    self._peek() == "+"
-                    and _starts_number(value)
-                    and all(c in _NUMBER_LEX_CHARS for c in value)
-                )
-                if ends_at_plus:
-                    raise ParseError(_PLUS_RESERVED, self.line, self.col)
-                if _greedy_number_lex_rejects(value):
-                    raise ParseError(
-                        _PLUS_RESERVED,
-                        sl,
-                        sc,
-                    )
                 # ts.hocon calls value.trimEnd() here, but it is a no-op: the run
                 # stops at any HOCON whitespace char, and JS's trimEnd set is a
                 # subset of HOCON_WS, so the value never ends with a char trimEnd
@@ -315,6 +246,29 @@ class _Lexer:
 
         self.tokens.append(Token("eof", "", self.line, self.col))
         return self.tokens
+
+    def _number_run_end(self, line: int, col: int) -> int:
+        """S8.1 + E8 step 4: outside quotes ``+`` is reserved (the ``+=``
+        operator) except as the exponent sign of a number. Where a token starts
+        like a number (a digit or ``-``, whatever follows), Lightbend takes the
+        longest run of number characters; if that run is a number (``1e+5``),
+        a ``+`` inside it is the exponent sign. A run that holds a ``+`` and is
+        no number (``1e+5.5``, and ``1+= 2``, where the run takes the ``+`` of
+        ``+=``) is an error at its first ``+``. Returns the index up to which a
+        ``+`` is allowed: the end of a number run, else the token's start, so
+        that the caller rejects every other ``+`` (``foo+bar``, ``1x+2``)."""
+        if not (_is_decimal_digit(self._peek()) or self._peek() == "-"):
+            return self.pos
+        end = self.pos
+        while end < len(self.input) and self.input[end] in _NUMBER_LEX_CHARS:
+            end += 1
+        run = self.input[self.pos : end]
+        if _JAVA_NUMBER_RE.fullmatch(run) is not None:
+            return end
+        plus = run.find("+")
+        if plus >= 0:
+            raise ParseError(_PLUS_RESERVED, line, col + plus)
+        return self.pos
 
     def _peek(self, offset: int = 0) -> str:
         idx = self.pos + offset

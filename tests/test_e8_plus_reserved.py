@@ -47,10 +47,25 @@ def test_plus_outside_quotes_is_rejected(text: str) -> None:
         parse_string(text)
 
 
-def test_error_points_at_the_plus() -> None:
+# Where a number run holds a '+' it may not have, the error points at the run's
+# first '+', as in go and rs (o3co/ts.hocon#244).
+@pytest.mark.parametrize(
+    ("text", "line", "col"),
+    [
+        ("a = foo+bar", 1, 8),
+        ("a = -.5e+3", 1, 9),
+        ("a = 1e+5.5", 1, 7),
+        ("a = 1e+5+5", 1, 7),
+        ("a = 1+2", 1, 6),
+        ("b = 1\na = [x, 1e+x]", 2, 11),
+        ("1 = [1]\n1+= 2", 2, 2),
+        ("a = 1e+5ms+2", 1, 11),  # the run is a number, so its own '+' is fine
+    ],
+)
+def test_error_points_at_the_plus(text: str, line: int, col: int) -> None:
     with pytest.raises(ParseError) as e:
-        parse_string("a = foo+bar")
-    assert (e.value.line, e.value.col) == (1, 8)
+        parse_string(text)
+    assert (e.value.line, e.value.col) == (line, col)
 
 
 @pytest.mark.parametrize(
@@ -234,12 +249,6 @@ def test_negative_leading_dot_in_every_position(document: str, expected: object)
             parse_string(document)
     else:
         assert parse_string(document).to_object() == expected
-
-
-def test_negative_leading_dot_error_points_at_plus() -> None:
-    with pytest.raises(ParseError) as info:
-        parse_string("a = -.5e+3")
-    assert (info.value.line, info.value.col) == (1, 9)
 
 
 def test_get_float_still_coerces_negative_leading_dot_text() -> None:

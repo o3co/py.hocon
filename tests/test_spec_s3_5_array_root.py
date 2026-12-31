@@ -18,6 +18,7 @@ exact error classes and messages.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,11 @@ class TestMalformedStaysSyntaxError:
     def test_parse_error(self, label: str, src: str) -> None:
         with pytest.raises(ParseError):
             hocon.parse(src)
+
+
+def test_substitution_after_the_root_array_is_named_as_written() -> None:
+    with pytest.raises(ParseError, match=re.escape("""'${?"a b".c}' after root array""")):
+        hocon.parse('[1]\n${?"a b".c}')
 
 
 class TestIncludePaths:
