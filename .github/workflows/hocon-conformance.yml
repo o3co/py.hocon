@@ -1,0 +1,26 @@
+name: HOCON conformance
+
+# Runs the parser on https://github.com/lejmr/zig-hocon/tree/main/conformance
+# and fails when it passes fewer cases than today. The job summary has the score,
+# section by section.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: lejmr/zig-hocon/conformance@0de8eff008c2250fe807a141b3f9ac04cb46f777 # conformance-v0.11.0
+        with:
+          command: env PYTHONPATH=src python3 tools/hocon_json.py
+          implementation: py.hocon
+          version: ${{ github.sha }}
+          mode: both # two runs: against the spec, which decides, and against lightbend/config
+          java-version: 1.4.10 # the lightbend/config release the second run compares with; only shown
+          min-percent: 88.1 # 519 of 589 pass; raise it as cases get fixed
