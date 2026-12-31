@@ -47,6 +47,9 @@ __all__ = ["StructureBuilder"]
 class StructureBuilder:
     def __init__(self, opts: ResolveOptions) -> None:
         self.loader = IncludeLoader(opts)
+        # Whether this file has had an include. From then on an override may
+        # replace an included value, and Lightbend drops some of those.
+        self.saw_include = False
         self.loader.on_build_res_obj = lambda a, o: StructureBuilder(o).build(a)
 
     def build(self, ast: AstNode, path_prefix: list[str] | None = None) -> ResObj:
@@ -62,6 +65,7 @@ class StructureBuilder:
     def _apply_field(self, obj: ResObj, field: AstField, path_prefix: list[str]) -> None:
         # include directive: key empty, value is include node.
         if len(field.key) == 0 and isinstance(field.value, AstInclude):
+            self.saw_include = True
             qualifier = field.value.qualifier
             path = field.value.path
             required = field.value.required
@@ -122,7 +126,7 @@ class StructureBuilder:
 
         # Deep merge if both are ResObj.
         if existing is not None and is_res_obj(existing) and is_res_obj(new_val):
-            deep_merge_res_obj_into(existing, new_val, child_prefix)
+            deep_merge_res_obj_into(existing, new_val, child_prefix, not self.saw_include)
             return
 
         obj.fields[head] = new_val

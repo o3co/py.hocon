@@ -137,6 +137,7 @@ def _fold_prefix_self_ref(
             s.line,
             s.col,
             s.prefix_len,
+            s.default,
         )
     return clone_resolver_value(navigated)
 
@@ -336,6 +337,7 @@ def _fold_optional_self_ref_absent_inner(
             v.line,
             v.col,
             v.prefix_len,
+            v.default,
         )
     if is_concat(v):
         nodes: list[ResolverValue] = []
@@ -388,6 +390,7 @@ def clone_resolver_value(v: ResolverValue) -> ResolverValue:
             v.line,
             v.col,
             v.prefix_len,
+            v.default,
         )
     if is_concat(v):
         return ConcatPlaceholder([clone_resolver_value(n) for n in v.nodes], v.line, v.col)

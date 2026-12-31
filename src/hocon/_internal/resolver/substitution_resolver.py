@@ -327,9 +327,25 @@ class SubstitutionResolver:
                 0,
             )
 
+    def _names_a_document_key(self, s: SubstPlaceholder) -> bool:
+        """Whether the document has the first key of *s*'s path, so that *s* is
+        not just an environment variable. An included file's path is tried with
+        and without the prefix it was included under."""
+        first = s.prefix_len
+        return first < len(s.segments) and (
+            s.segments[first].text in self.root.fields
+            or lookup_path(self.root, s.segments[: first + 1]) is not None
+        )
+
     def _resolve_val(self, v: ResolverValue, scope: ResObj) -> HoconValue | None:
         if is_subst(v):
             resolved = self._resolve_subst(v, scope)
+            if (
+                resolved is None
+                and v.default is not None
+                and not self._names_a_document_key(v)
+            ):
+                resolved = self._resolve_val(v.default, scope)
             if resolved is not None and self.cuts > 0:
                 self._charge_produced(segments_to_key(v.segments), resolved)
             return resolved

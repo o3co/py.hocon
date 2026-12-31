@@ -20,6 +20,7 @@ from .types import (
     ResolverValue,
     is_plain,
     is_res_obj,
+    is_subst,
     make_res_obj,
     may_be_undefined,
 )
@@ -104,9 +105,36 @@ def merge_plain_into(obj: ResObj, k: str, over: ResolverValue, path: list[str]) 
     return True
 
 
+def _keep_overridden_default(dst: ResObj, k: str, over: ResolverValue) -> None:
+    """`db.host = ${?X}` over `db { host = localhost }`: hand `localhost` to the
+    substitution as its default, so it stays the value when the environment has
+    no X, also after a later `db.port = ${?Y}` (py.hocon#64).
+
+    It is not saved as `host`'s earlier value, which a reference elsewhere could
+    read. Only a literal other than an object is kept, with nothing saved below
+    it. The resolution model of o3co/xx.hocon#67 replaces this."""
+    below = dst.fields.get(k)
+    if (
+        is_subst(over)
+        and over.optional
+        and over.default is None
+        and below is not None
+        and k not in dst.prior_values
+        and not is_res_obj(below)
+        and is_plain(below)
+    ):
+        over.default = below
+
+
 def deep_merge_res_obj_into(
-    dst: ResObj, src: ResObj, path_prefix: list[str] | None = None
+    dst: ResObj,
+    src: ResObj,
+    path_prefix: list[str] | None = None,
+    keep_defaults: bool = False,
 ) -> None:
+    """Merge *src* over *dst*. With *keep_defaults*, for a merge within one
+    file, an optional override keeps what it replaces (see
+    :func:`_keep_overridden_default`)."""
     if path_prefix is None:
         path_prefix = []
     for k, src_val in src.fields.items():
@@ -126,12 +154,14 @@ def deep_merge_res_obj_into(
             prior = fold_or_skip_prior(dst_val, full_key, prior_existing)
             if prior is not None:
                 dst.prior_values[k] = prior
-            deep_merge_res_obj_into(dst_val, src_val, child_prefix)
+            deep_merge_res_obj_into(dst_val, src_val, child_prefix, keep_defaults)
         else:
             # Non-object collision: distinguish how src's value composes with
             # dst's pre-merge value (go.hocon#134, S13b.2).
             if dst_val is not None:
                 if k in src.reset_keys:
+                    if keep_defaults and k not in src.prior_values:
+                        _keep_overridden_default(dst, k, src_val)
                     dst.prior_values.pop(k, None)
                 else:
                     dst_folded = fold_or_skip_prior(dst_val, full_key, dst.prior_values.get(k))

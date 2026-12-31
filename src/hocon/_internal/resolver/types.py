@@ -46,6 +46,7 @@ class SubstPlaceholder:
         line: int,
         col: int,
         prefix_len: int,
+        default: ResolverValue | None = None,
     ) -> None:
         self.segments = segments
         self.optional = optional
@@ -56,6 +57,11 @@ class SubstPlaceholder:
         self.col = col
         # 0 for normal, >0 for relativized (number of prefix segments).
         self.prefix_len = prefix_len
+        # The default this optional substitution overrode, which stays the value
+        # if an environment variable is not set (`db.host = ${?DB_HOST}` after
+        # `db { host = localhost }`). Set by `_keep_overridden_default` only;
+        # other earlier values are in `ResObj.prior_values`.
+        self.default = default
 
 
 class ConcatPlaceholder:
