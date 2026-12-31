@@ -908,13 +908,13 @@ When parsing untrusted HOCON input, be aware of:
 
   Under Python's default recursion limit (1000), called from shallow code, a
   document of about **300 nested objects** or **450 nested arrays** loads, and
-  one not much deeper fails. That is far below Lightbend (about 3,300 objects),
-  go.hocon (5,000) and ts.hocon (3,000), so a config they load can fail here.
-  A flat document can reach the limit too, through its substitutions: by the
-  depth of the value they build, or by a chain of references read from its far
-  end. Of the shapes checked, the first to reach it is a chain of optional substitutions
-  closed into a cycle (`c0 = ${?cN}`, `c1 = { v = ${?c0} }`, …), which fails
-  between 200 and 300 links. A value that `parse` returned can also be too deep for a method that
+  one not much deeper fails. Lightbend, go.hocon and ts.hocon load deeper
+  documents, so a config they load can fail here. A flat document can reach the
+  limit too, through its substitutions: by the depth of the value they build,
+  or by a chain of references read from its far end. Of the shapes checked, the
+  first to reach it is a chain of optional substitutions closed into a cycle
+  (`c0 = ${?cN}`, `c1 = { v = ${?c0} }`, …), which fails between 200 and 300
+  links. A value that `parse` returned can also be too deep for a method that
   walks it, such as `to_object`. The exact depth falls as the calling code gets
   deeper and rises with `sys.setrecursionlimit`, so validate size before parsing
   untrusted input (see above) rather than relying on a fixed level.
