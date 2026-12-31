@@ -69,13 +69,14 @@ _VALUE_NODES_PER_SOURCE_NODE = 10_000
 _VALUE_BUDGET_CAP = 2_000_000
 
 
-# Fields that resolving saved previous values may visit in one resolution. An
+# Work that resolving saved previous values may take in one resolution. An
 # object merged over another one, where either holds a substitution, keeps the
 # lower one as a saved value, which holds saved values of its own, so the ways
-# to reach them can double with every level of nesting. A field counts once
-# more for every 16 levels it is deep. A 1.14.x limit only: later versions keep
-# every assignment instead of saved values.
-_SAVED_FIELDS_CAP = 5_000_000
+# to reach them can double with every level of nesting. Each field and each
+# list element counts one, a field once more for every 16 levels it is deep; a
+# concatenation and a cached object count one for every four parts. A 1.14.x
+# limit only: later versions keep every assignment instead of saved values.
+_SAVED_WORK_CAP = 5_000_000
 
 
 def _node_weight(v: HoconValue) -> int:
@@ -176,7 +177,7 @@ class SubstitutionResolver:
         # to restore the count.
         self.saved_depth = 0
         # Fields of such values still allowed to be resolved.
-        self.saved_fields_left = _SAVED_FIELDS_CAP
+        self.saved_work_left = _SAVED_WORK_CAP
 
     def _origin_prefix(self) -> str:
         return f"{self.opts.origin_description}: " if self.opts.origin_description else ""
@@ -188,7 +189,8 @@ class SubstitutionResolver:
         result: dict[str, HoconValue] = {}
         for key, val in obj.fields.items():
             if self.saved_depth > 0:
-                self._count_saved_field()
+                # Every field builds its full key, so a deep one costs more.
+                self._count_saved_work(1 + len(self.resolving_field_path) // 16)
             # The push/pop span covers BOTH the value resolution and the
             # prior-chain resolution: a prior belongs to this field's value
             # stack, so a substitution inside it must see the full field path.
@@ -273,6 +275,8 @@ class SubstitutionResolver:
                 # string this entry builds.
                 self._spend(at, entries * _node_weight(v) + (len(k) // 16 if k else 0))
             if isinstance(v, HoconObject):
+                if self.saved_depth > 0:
+                    self._count_saved_work(len(v.fields) // 4)
                 for child_key, child in v.fields.items():
                     ck = f"{k}.{string_segments_to_key([child_key])}" if k is not None else None
                     stack.append((ck, child, entries, at))
@@ -311,10 +315,9 @@ class SubstitutionResolver:
                 stack.extend(v.items)
         self._spend(key, n)
 
-    def _count_saved_field(self) -> None:
-        # Every field builds its full key, so a deep one costs more.
-        self.saved_fields_left -= 1 + len(self.resolving_field_path) // 16
-        if self.saved_fields_left < 0:
+    def _count_saved_work(self, units: int) -> None:
+        self.saved_work_left -= units
+        if self.saved_work_left < 0:
             key = string_segments_to_key(self.resolving_field_path)
             raise ResolveError(
                 self._origin_prefix() + "too many overridden values to resolve: "
@@ -331,6 +334,8 @@ class SubstitutionResolver:
                 self._charge_produced(segments_to_key(v.segments), resolved)
             return resolved
         if is_concat(v):
+            if self.saved_depth > 0:
+                self._count_saved_work(len(v.nodes) // 4)
             # Mark mid-iteration so _resolve_subst can detect a true self-ref.
             self.resolving_concats.add(v)
             try:
@@ -344,6 +349,8 @@ class SubstitutionResolver:
             # undefined optional substitution) is NOT added — Lightbend yields
             # [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3]. A literal
             # `null` element resolves to a null scalar (not None) and is kept.
+            if self.saved_depth > 0:
+                self._count_saved_work(len(v.items))
             items: list[HoconValue] = []
             for item in v.items:
                 resolved = self._resolve_val(item, scope)

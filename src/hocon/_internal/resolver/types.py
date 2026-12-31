@@ -29,6 +29,7 @@ __all__ = [
     "is_res_obj",
     "is_subst",
     "make_res_obj",
+    "may_be_undefined",
     "merge_unresolved",
     "separator_values",
     "set_prior",
@@ -121,23 +122,34 @@ def is_res_obj(v: ResolverValue) -> TypeGuard[ResObj]:
 
 
 def is_plain(v: ResolverValue) -> bool:
-    """Whether *v*, saved previous values included, holds no substitution or
-    concatenation. Merging one such object over another needs no saved copy of
-    the lower one: every key of it is in the result, none can end up undefined,
-    and nothing in either looks back."""
+    """Whether *v*, saved previous values included, holds no substitution, and
+    no concatenation other than text. Merging one such object over another needs
+    no saved copy of the lower one: every key of it is in the result, none can
+    end up undefined, and nothing in either looks back."""
     # Iterative: this runs once per level of a merge, and a call per value is
     # most of its cost.
     pending: list[ResolverValue] = [v]
     while pending:
         x = pending.pop()
-        if isinstance(x, SubstPlaceholder | ConcatPlaceholder):
+        if isinstance(x, SubstPlaceholder):
             return False
+        if isinstance(x, ConcatPlaceholder):
+            # Text such as `10 s`. A concatenation of objects merges with the
+            # value below it, and a mixed one is an error.
+            if not all(isinstance(n, HoconScalar) for n in x.nodes):
+                return False
+            continue
         if isinstance(x, ResObj):
             pending.extend(x.fields.values())
             pending.extend(x.prior_values.values())
         elif isinstance(x, HoconArray):
             pending.extend(x.items)
     return True
+
+
+def may_be_undefined(v: ResolverValue) -> bool:
+    """Whether only resolving tells if *v* gives a value (and of what kind)."""
+    return isinstance(v, SubstPlaceholder | ConcatPlaceholder) and not is_plain(v)
 
 
 def make_res_obj() -> ResObj:

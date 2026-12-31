@@ -835,6 +835,12 @@ When parsing untrusted HOCON input, be aware of:
   bare `RecursionError` — but the depth at which that happens depends on how
   deep the calling code already is, so validate size before parsing untrusted
   input (see above) rather than relying on a fixed level.
+- **Overridden values:** where objects that hold substitutions are merged over
+  each other, the values they override are kept, and the ways to reach them can
+  double with every level of nesting. In 1.14.x a document whose overridden
+  values take more than about 5,000,000 steps to resolve fails with `ResolveError`
+  "too many overridden values to resolve". Reaching that limit can take several seconds, so limit the size and
+  the run time of untrusted input.
 
 ## Development
 

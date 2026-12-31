@@ -12,19 +12,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Nested objects merged over each other could take time and memory that
   doubled with every level of nesting.** Each merge kept a full copy of the
   lower object, with the copies already inside it. A file of 20 lines such as
-  `a.b.….k1 = 1`, 20 levels deep, took minutes and gigabytes. Previous values are now
-  shared, and objects without substitutions keep none, so such files load at
-  once. Where the objects do hold substitutions the previous values are still
-  needed; a document that needs more than about five million of them now fails
-  with a `ResolveError` (`too many overridden values to resolve`) instead of
-  running on. At 16 levels of nesting, 60 such lines still load.
-- **A value could be missing when its file was included under a key.** With
-  `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the included
-  file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include. A
-  previous value used twice had the include's key put before its paths twice.
+  `a.b.….k1 = 1`, 20 levels deep, took minutes and gigabytes. Previous values
+  are now shared, and an object that holds no substitution (and no
+  concatenation of objects or lists) keeps none, so such files load at once.
+  Other objects still need their previous values. A document that needs too
+  many of them now fails with a `ResolveError` (`too many overridden values to
+  resolve`), normally within seconds, instead of running on. At ten levels of
+  nesting, 60 lines that each hold a substitution load faster than before.
+- **`b = ${x}` was lost when two or more later lines added to `b`.** With
+  `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1` and `b.d = 2` gave
+  `{ c = 1, d = 2 }`; `k` is now there too. This covers later lines without
+  substitutions; other merges of three or more values can still lose the
+  lowest ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
+- **A value had a wrong reference path when its file was included under a
+  key.** With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the
+  included file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include.
+  A previous value used twice had the include's key put before its paths
+  twice, so a reference was missing, failed, or read another file's key.
 - **An overridden value could still be read after the object around it was
   replaced.** `out = ${?p.q.r}` still read `p.q.r = 1` after `p.w = 5` and
-  `p.q = v`; a required `${p.q.r}` is now an error there.
+  `p.q = v`; a required `${p.q.r}` is now an error there. If the object
+  around it (`p`) holds a substitution, the old value is still read.
+- **An object written in several lines** no longer leaves its first lines
+  behind as a saved value, which corrects two more cases:
+  - `log.copy = ${log}` after `log.log.level = 1` and `log.log.file = 2` read
+    the old value of the inner `log` (`{ level = 1 }`); it now reads the outer
+    one.
+  - An unresolved receiver with `a.x = 1` and `a.y = 2` lost what `a = ${d}`
+    below another `a` object in the fallback gives. If that `${d}` has no
+    value, resolving now fails, as it already did for `a.x = 1` alone.
 
 ## [1.14.4] - 2026-11-30
 
