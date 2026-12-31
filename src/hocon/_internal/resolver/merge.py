@@ -671,17 +671,29 @@ def is_whitespace_string(v: Val) -> bool:
     )
 
 
+def _is_index_key(k: str) -> bool:
+    # The length check comes first: int() refuses very long digit strings.
+    return len(k) <= _I32_DIGITS and _CANONICAL_INT.fullmatch(k) is not None and int(k) <= _I32_MAX
+
+
+def _index_key_undecided(o: Obj) -> bool:
+    """True for an object that cannot become a list while parsing: an index
+    key was assigned more than once and what is below still counts
+    (``{0 = 1, 0 = ${?x}}``). A list item holds one value, so the join waits
+    until the key is resolved."""
+    return any(len(s.stack) > 1 and _is_index_key(k) for k, s in o.fields.items())
+
+
 def _numeric_obj_to_list(o: Obj, built: bool) -> Lst | None:
-    """S15.3–S15.5 numeric-key conversion of an object resolved as far as it
-    goes: the values of the canonical non-negative integer keys, in key order.
-    None when no key is eligible (an empty object included). Under
+    """S15.3–S15.5 numeric-key conversion of an object: the values of the
+    canonical non-negative integer keys, in key order. None when no key is
+    eligible (an empty object included). When resolving under
     ``allow_unresolved`` a value may be kept unresolved (§8.2); it stays so as
     the item, and a field that kept several entries becomes one unresolved
     item holding them."""
     eligible: list[tuple[int, Val]] = []
     for k, s in o.fields.items():
-        # The length check comes first: int() refuses very long digit strings.
-        if len(k) <= _I32_DIGITS and _CANONICAL_INT.fullmatch(k) and int(k) <= _I32_MAX:
+        if _is_index_key(k):
             st = s.stack
             if len(st) == 1:
                 item = st[0]
@@ -714,9 +726,9 @@ def join(
     """§1.3: join the last built piece with ``right``, in place.
 
     ``at_parse`` is True for the parse-time consolidation of §1.4. A side that
-    is still a substitution (or an object holding one, which would need the
-    list conversion) is then left as a separate piece, and the concatenation
-    joins it once resolved. When resolving, only a value kept unresolved
+    is still a substitution (or an object that cannot be converted to a list
+    yet) is then left as a separate piece, and the concatenation joins it once
+    resolved. When resolving, only a value kept unresolved
     (§8.2: an unresolved substitution, a kept stack or a kept concatenation)
     is left apart: an object or a list that merely holds one is joined as
     any other (rule 0 first), so an object next to a list is a type error
@@ -728,9 +740,12 @@ def join(
     ):
         builder.append(right)  # not joinable yet: kept as its own piece
         return
-    # Rule 0: an object next to a list is first converted to a list.
+    # Rule 0: an object next to a list is first converted to a list, a
+    # substitution in it becoming an item: each join converts on its own, so
+    # the next object does not merge into this one. The object after one that
+    # has to wait (_index_key_undecided) is kept apart as well.
     if isinstance(left, Obj) and isinstance(right, Lst):
-        if at_parse and not is_resolved(left):
+        if at_parse and _index_key_undecided(left):
             builder.append(right)
             return
         converted = _numeric_obj_to_list(left, not at_parse)
@@ -738,7 +753,7 @@ def join(
             raise _same_kind_error(left, right, line, col)
         left = converted
     elif isinstance(left, Lst) and isinstance(right, Obj):
-        if at_parse and not is_resolved(right):
+        if at_parse and _index_key_undecided(right):
             builder.append(right)
             return
         converted = _numeric_obj_to_list(right, not at_parse)
@@ -746,6 +761,15 @@ def join(
             raise _same_kind_error(left, right, line, col)
         right = converted
     if isinstance(left, Obj) and isinstance(right, Obj):  # rule 1: the right piece on top
+        if at_parse and len(builder) > 1 and isinstance(builder[-2], (Lst, Obj)):
+            # `left` waits to be converted (rule 0): `right` will meet a list too.
+            piece: Val | None = right
+            if not _index_key_undecided(right):
+                piece = _numeric_obj_to_list(right, False)
+            if piece is None:
+                raise _same_kind_error(builder[-2], right, line, col)
+            builder.append(piece)
+            return
         st = fallback([right], [left], synth=not at_parse)
         builder[-1] = st[0]
         return
