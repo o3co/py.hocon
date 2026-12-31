@@ -41,6 +41,7 @@ __all__ = [
     "coerce_number",
     "is_byte_unit",
     "is_duration_unit",
+    "is_number_text",
     "names_magnitude_unit",
     "names_period_unit",
     "parse_bytes",
@@ -106,12 +107,31 @@ def coerce_boolean(value: str) -> bool | None:
     return None
 
 
+def is_number_text(value: str) -> bool:
+    """Whether the text is spelled as a number, readable or not."""
+    return DECIMAL_NUMBER_RE.fullmatch(value) is not None
+
+
 def coerce_number(value: str) -> float | int | None:
-    if not DECIMAL_NUMBER_RE.fullmatch(value):
+    """The number the text spells, or None when it spells none that can be read.
+
+    Never infinity (HOCON has none: S1.4, E19) and never a bare Python error:
+    a fraction or exponent past the float range, and an integer past Python's
+    limit on ``int()`` digits, are None. :func:`is_number_text` tells those from
+    text that is no number. An integer within that limit is exact, however large.
+    """
+    if not is_number_text(value):
         return None
     if any(c in value for c in ".eE"):
-        return float(value)
-    return int(value)
+        f = float(value)
+        return f if math.isfinite(f) else None
+    # Zero padding counts toward int()'s digit limit but not toward the value.
+    digits = value.lstrip("-0") or "0"
+    try:
+        n = int(digits)
+    except ValueError:
+        return None
+    return -n if value.startswith("-") else n
 
 
 DurationUnit = str  # 'ns' | 'us' | 'ms' | 's' | 'm' | 'h' | 'd'

@@ -20,7 +20,6 @@ go.hocon's ``hocon:"-"`` tag.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterator
 from dataclasses import MISSING, is_dataclass
 from dataclasses import fields as dataclass_fields
@@ -230,15 +229,12 @@ def _enum_readings(raw: str, kinds: set[str]) -> Iterator[object]:
     """The scalar's text, number and boolean readings, of the kinds in ``kinds``.
 
     A reading is computed only when an Enum member holds a value of its kind, and
-    a number that cannot be read (past Python's int digit limit) is no reading.
+    a number that cannot be read (:func:`coerce_number`) is no reading.
     """
     if "other" in kinds:
         yield raw
     if "number" in kinds:
-        try:
-            n = coerce_number(raw)
-        except ValueError:
-            n = None
+        n = coerce_number(raw)
         if n is not None:
             yield n
     if "bool" in kinds:
@@ -276,9 +272,12 @@ def _decode_scalar(node: HoconValue, target: type, path: str) -> Any:
             raise ConfigError(f"expected int at {_p(path)}, got {sc.raw!r}", path)
         return whole
     n = coerce_number(sc.raw)
-    if n is None or (isinstance(n, float) and not math.isfinite(n)):
-        raise ConfigError(f"expected float at {_p(path)}, got {sc.raw!r}", path)
-    return float(n)
+    try:
+        if n is not None:
+            return float(n)
+    except OverflowError:  # an integer past the float range
+        pass
+    raise ConfigError(f"expected float at {_p(path)}, got {sc.raw!r}", path)
 
 
 def _float_spelled_whole_to_int(raw: str) -> int | None:
