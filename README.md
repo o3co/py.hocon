@@ -178,7 +178,7 @@ The dataclass fields match the kebab-case keys (`max_body` reads `max-body`), an
 ## Features
 
 - Full HOCON parsing: objects, arrays, scalars, substitutions (`${path}`, `${?path}`)
-- Self-referential substitutions (`path = ${path}:/extra`) with cycle detection
+- Self-referential substitutions (`path = ${path}":/extra"`) with cycle detection
 - Deep-merge for duplicate keys (last definition wins)
 - `+=` append operator
 - `include` directives: `include "file.conf"`, `include file("...")`,
@@ -904,9 +904,20 @@ When parsing untrusted HOCON input, be aware of:
   `RecursionError`. (`copy.deepcopy` and `pickle` of such a value are Python's
   own and are not covered.)
   `decode` reports a `RecursionError` raised by code it calls (a dataclass
-  `__post_init__`, a validator) the same way. The depth at which this happens depends on how
-  deep the calling code already is, so validate size before parsing untrusted
-  input (see above) rather than relying on a fixed level.
+  `__post_init__`, a validator) the same way.
+
+  Under Python's default recursion limit (1000), called from shallow code, a
+  document of about **300 nested objects** or **450 nested arrays** loads, and
+  one not much deeper fails. That is far below Lightbend (about 3,300 objects),
+  go.hocon (5,000) and ts.hocon (3,000), so a config they load can fail here.
+  A flat document can reach the limit too, through its substitutions: by the
+  depth of the value they build, or by a chain of references read from its far
+  end. Of the shapes checked, the first to reach it is a chain of optional substitutions
+  closed into a cycle (`c0 = ${?cN}`, `c1 = { v = ${?c0} }`, …), which fails
+  between 200 and 300 links. A value that `parse` returned can also be too deep for a method that
+  walks it, such as `to_object`. The exact depth falls as the calling code gets
+  deeper and rises with `sys.setrecursionlimit`, so validate size before parsing
+  untrusted input (see above) rather than relying on a fixed level.
 
 ## Development
 
