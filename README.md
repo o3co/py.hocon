@@ -264,9 +264,10 @@ segments for keys that contain dots (`config.get_string('"a.b".c')`).
 `int` for integral lexemes and a `float` otherwise. Number text that is out of
 range raises `ConfigError`; no getter returns infinity. A fraction or exponent
 is out of range past the float range (for example the quoted string
-`"1e999"`). An integer is read exactly, however large, up to Python's limit on
+`"1e999"`). An integer in a string is read exactly up to Python's limit on
 integer digits (4300 by default); `get_float` also rejects one past the float
-range.
+range. An unquoted number past the float range, integer or not, is already a
+`ParseError` in `parse`.
 
 `Config` implements `collections.abc.Mapping` over its top-level keys:
 iteration, `len(cfg)`, `dict(cfg)`, `**cfg`, `items()` / `values()` all work.

@@ -257,9 +257,10 @@ hocon.parse_file(path, **opts)     # include はファイルのディレクト�
 `get_boolean` は `yes`/`no`・`on`/`off` も受け付けます。`get_number` は整数字句なら
 `int`、それ以外は `float` を返します。範囲外の数値は `ConfigError` になり、getter が
 無限大を返すことはありません。小数や指数表記は float の範囲を超えると範囲外です
-(例: クォートした文字列 `"1e999"`)。整数は、Python の整数の桁数制限 (既定 4300 桁)
-までなら大きくても正確に読みます。ただし `get_float` は、float の範囲を超える整数も
-拒否します。
+(例: クォートした文字列 `"1e999"`)。文字列に書いた整数は、Python の整数の桁数制限
+(既定 4300 桁) まで正確に読みます。ただし `get_float` は、float の範囲を超える整数も
+拒否します。クォートしない数値が float の範囲を超える場合は、整数でも、`parse` の
+時点で `ParseError` になります。
 
 `Config` はトップレベルキーに対する `collections.abc.Mapping` を実装します:
 イテレーション、`len(cfg)`、`dict(cfg)`、`**cfg`、`items()` / `values()` が使えます。
