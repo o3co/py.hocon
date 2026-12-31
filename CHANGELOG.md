@@ -279,6 +279,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Non-finite number text is a `ConfigError` in `get_int` / `get_number` /
+  `get_float`** ([#72](https://github.com/o3co/py.hocon/issues/72)). A scalar
+  whose text overflows the float range (the quoted string `"1e999"`, or
+  `-.5e999`, which the lexer keeps as an unquoted string) made `get_int` raise
+  a bare `OverflowError` from `int(float('inf'))`, while `get_number` and
+  `get_float` returned `inf`. HOCON has no Infinity (S1.4, E19), so all three
+  getters now raise `ConfigError` (`number overflows the representable range
+  at ...`), like `get_duration` and `get_bytes` already did. `decode` into a
+  `float` field rejects the same text with `ConfigError`; `int` fields
+  already did.
 - **A stray `}` at the top level of a document without root braces
   silently dropped the rest of the document
   ([#83](https://github.com/o3co/py.hocon/issues/83)).** `a = 1` / `}` /

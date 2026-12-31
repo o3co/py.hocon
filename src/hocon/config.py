@@ -9,6 +9,7 @@ is already idiomatic Python. Deferred-resolution state (``resolve`` /
 from __future__ import annotations
 
 import functools
+import math
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -274,6 +275,13 @@ class Config(Mapping[str, Any]):
         v = self._require_scalar(path)
         coerced = coerce_number(v.raw)
         if coerced is not None:
+            # HOCON has no Infinity literal (S1.4, E19): text that overflows the
+            # float range (e.g. the quoted string "1e999") is not a number.
+            # Raise ConfigError here so get_int / get_float inherit it too.
+            if isinstance(coerced, float) and not math.isfinite(coerced):
+                raise ConfigError(
+                    f"number overflows the representable range at {path}: {v.raw!r}", path
+                )
             return coerced
         raise ConfigError(f"expected number at {path}, got {v.value_type}", path)
 

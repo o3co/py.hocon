@@ -20,6 +20,7 @@ go.hocon's ``hocon:"-"`` tag.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import MISSING, is_dataclass
 from dataclasses import fields as dataclass_fields
@@ -275,7 +276,7 @@ def _decode_scalar(node: HoconValue, target: type, path: str) -> Any:
             raise ConfigError(f"expected int at {_p(path)}, got {sc.raw!r}", path)
         return whole
     n = coerce_number(sc.raw)
-    if n is None:
+    if n is None or (isinstance(n, float) and not math.isfinite(n)):
         raise ConfigError(f"expected float at {_p(path)}, got {sc.raw!r}", path)
     return float(n)
 
