@@ -12,9 +12,9 @@ import hocon
 
 
 def load(tmp_path: Path, src: str) -> object:
-    (tmp_path / "x.conf").write_text("a = 1\n")
+    (tmp_path / "x.conf").write_bytes(b"a = 1\n")
     main = tmp_path / "main.conf"
-    main.write_text(src)
+    main.write_bytes(src.encode())  # write_text would write CRLF on Windows
     return hocon.parse_file(main).to_object()
 
 
