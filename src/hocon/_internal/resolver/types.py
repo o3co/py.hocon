@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeGuard
 
-from ...value import HoconScalar, HoconValue
+from ...value import HoconArray, HoconScalar, HoconValue
 from ..lexer.token import Segment
 
 __all__ = [
@@ -25,9 +25,11 @@ __all__ = [
     "SubstPlaceholder",
     "get_prior",
     "is_concat",
+    "is_plain",
     "is_res_obj",
     "is_subst",
     "make_res_obj",
+    "may_be_undefined",
     "merge_unresolved",
     "separator_values",
     "set_prior",
@@ -66,6 +68,10 @@ class ConcatPlaceholder:
 class ResObj:
     def __init__(self) -> None:
         self.fields: dict[str, ResolverValue] = {}
+        # Each key's previous value. Shared, never changed once saved (only
+        # relativization rewrites one, once): a saved object holds the saved
+        # values of its own keys, so copying them too doubled the tree with
+        # every level of nesting.
         self.prior_values: dict[str, ResolverValue] = {}
         # Keys whose net value was established by an explicit non-self-referential
         # assignment (a reset rather than a += / self-ref append). See go.hocon#134.
@@ -113,6 +119,37 @@ def is_concat(v: ResolverValue) -> TypeGuard[ConcatPlaceholder]:
 
 def is_res_obj(v: ResolverValue) -> TypeGuard[ResObj]:
     return isinstance(v, ResObj)
+
+
+def is_plain(v: ResolverValue) -> bool:
+    """Whether *v*, saved previous values included, holds no substitution, and
+    no concatenation other than text. Merging one such object over another needs
+    no saved copy of the lower one: every key of it is in the result, none can
+    end up undefined, and nothing in either looks back."""
+    # Iterative: this runs once per level of a merge, and a call per value is
+    # most of its cost.
+    pending: list[ResolverValue] = [v]
+    while pending:
+        x = pending.pop()
+        if isinstance(x, SubstPlaceholder):
+            return False
+        if isinstance(x, ConcatPlaceholder):
+            # Text such as `10 s`. A concatenation of objects merges with the
+            # value below it, and a mixed one is an error.
+            if not all(isinstance(n, HoconScalar) for n in x.nodes):
+                return False
+            continue
+        if isinstance(x, ResObj):
+            pending.extend(x.fields.values())
+            pending.extend(x.prior_values.values())
+        elif isinstance(x, HoconArray):
+            pending.extend(x.items)
+    return True
+
+
+def may_be_undefined(v: ResolverValue) -> bool:
+    """Whether only resolving tells if *v* gives a value (and of what kind)."""
+    return isinstance(v, SubstPlaceholder | ConcatPlaceholder) and not is_plain(v)
 
 
 def make_res_obj() -> ResObj:

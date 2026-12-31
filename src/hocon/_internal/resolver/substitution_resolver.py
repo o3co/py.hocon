@@ -69,6 +69,16 @@ _VALUE_NODES_PER_SOURCE_NODE = 10_000
 _VALUE_BUDGET_CAP = 2_000_000
 
 
+# Work that resolving saved previous values may take in one resolution. An
+# object merged over another one, where either holds a substitution, keeps the
+# lower one as a saved value, which holds saved values of its own, so the ways
+# to reach them can double with every level of nesting. Each field and each
+# list element counts one, a field once more for every 16 levels it is deep; a
+# concatenation and a cached object count one for every four parts. A 1.14.x
+# limit only: later versions keep every assignment instead of saved values.
+_SAVED_WORK_CAP = 5_000_000
+
+
 def _node_weight(v: HoconValue) -> int:
     """Weight of one resolved node for the value budget: 1, plus one per 16
     bytes of scalar text or of object key text (a string or key that doubles on
@@ -161,6 +171,13 @@ class SubstitutionResolver:
         # Substitutions left to resolve after the first cut; see
         # _SUBST_CALLS_AFTER_CUT.
         self.subst_calls_left = _SUBST_CALLS_AFTER_CUT
+        # How many saved previous values are being resolved, one inside
+        # another. Counted in place: a helper's frame would reach Python's
+        # recursion limit sooner. An error ends the resolution, so nothing has
+        # to restore the count.
+        self.saved_depth = 0
+        # Fields of such values still allowed to be resolved.
+        self.saved_work_left = _SAVED_WORK_CAP
 
     def _origin_prefix(self) -> str:
         return f"{self.opts.origin_description}: " if self.opts.origin_description else ""
@@ -171,6 +188,9 @@ class SubstitutionResolver:
     def _resolve_res_obj(self, obj: ResObj) -> HoconValue:
         result: dict[str, HoconValue] = {}
         for key, val in obj.fields.items():
+            if self.saved_depth > 0:
+                # Every field builds its full key, so a deep one costs more.
+                self._count_saved_work(1 + len(self.resolving_field_path) // 16)
             # The push/pop span covers BOTH the value resolution and the
             # prior-chain resolution: a prior belongs to this field's value
             # stack, so a substitution inside it must see the full field path.
@@ -188,7 +208,9 @@ class SubstitutionResolver:
                     if isinstance(resolved, HoconObject):
                         prior = obj.prior_values.get(key)
                         if prior is not None:
+                            self.saved_depth += 1
                             prior_resolved = self._resolve_val(prior, obj)
+                            self.saved_depth -= 1
                             if isinstance(prior_resolved, HoconObject):
                                 final_value = deep_merge_hocon_values(prior_resolved, resolved)
                                 result[key] = final_value
@@ -200,7 +222,9 @@ class SubstitutionResolver:
                     # Unresolved optional substitution: fall back to prior value.
                     prior = obj.prior_values.get(key)
                     if prior is not None:
+                        self.saved_depth += 1
                         prior_resolved = self._resolve_val(prior, obj)
+                        self.saved_depth -= 1
                         if prior_resolved is not None:
                             result[key] = prior_resolved
                             self._cache_value(full_cache_key, prior_resolved)
@@ -251,6 +275,8 @@ class SubstitutionResolver:
                 # string this entry builds.
                 self._spend(at, entries * _node_weight(v) + (len(k) // 16 if k else 0))
             if isinstance(v, HoconObject):
+                if self.saved_depth > 0:
+                    self._count_saved_work(len(v.fields) // 4)
                 for child_key, child in v.fields.items():
                     ck = f"{k}.{string_segments_to_key([child_key])}" if k is not None else None
                     stack.append((ck, child, entries, at))
@@ -289,6 +315,18 @@ class SubstitutionResolver:
                 stack.extend(v.items)
         self._spend(key, n)
 
+    def _count_saved_work(self, units: int) -> None:
+        self.saved_work_left -= units
+        if self.saved_work_left < 0:
+            key = string_segments_to_key(self.resolving_field_path)
+            raise ResolveError(
+                self._origin_prefix() + "too many overridden values to resolve: "
+                f"objects nested under {key} are merged over each other too many times",
+                key,
+                0,
+                0,
+            )
+
     def _resolve_val(self, v: ResolverValue, scope: ResObj) -> HoconValue | None:
         if is_subst(v):
             resolved = self._resolve_subst(v, scope)
@@ -296,6 +334,8 @@ class SubstitutionResolver:
                 self._charge_produced(segments_to_key(v.segments), resolved)
             return resolved
         if is_concat(v):
+            if self.saved_depth > 0:
+                self._count_saved_work(len(v.nodes) // 4)
             # Mark mid-iteration so _resolve_subst can detect a true self-ref.
             self.resolving_concats.add(v)
             try:
@@ -309,6 +349,8 @@ class SubstitutionResolver:
             # undefined optional substitution) is NOT added — Lightbend yields
             # [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3]. A literal
             # `null` element resolves to a null scalar (not None) and is kept.
+            if self.saved_depth > 0:
+                self._count_saved_work(len(v.items))
             items: list[HoconValue] = []
             for item in v.items:
                 resolved = self._resolve_val(item, scope)
@@ -370,7 +412,9 @@ class SubstitutionResolver:
             if prior is not None and guard_key not in self.resolving_prefix_priors:
                 self.resolving_prefix_priors.add(guard_key)
                 try:
+                    self.saved_depth += 1
                     prior_resolved = self._resolve_val(prior, scope)
+                    self.saved_depth -= 1
                     if prior_resolved is not None:
                         navigated = self._navigate_resolved(
                             prior_resolved, s_texts[len(rfp):]
@@ -442,7 +486,10 @@ class SubstitutionResolver:
                     saved = self.resolving
                     self.resolving = set(saved)
                     try:
-                        return self._resolve_val(prior, scope)
+                        self.saved_depth += 1
+                        result = self._resolve_val(prior, scope)
+                        self.saved_depth -= 1
+                        return result
                     finally:
                         self.resolving = saved
                         outer.pop()
@@ -467,7 +514,9 @@ class SubstitutionResolver:
                 if is_self_ref:
                     prior = self._lookup_prior(s, scope)
                     if prior is not None:
+                        self.saved_depth += 1
                         result = self._resolve_val(prior, scope)
+                        self.saved_depth -= 1
                         if result is not None:
                             self.cache[key] = result
                         return result
@@ -492,7 +541,9 @@ class SubstitutionResolver:
                             leaf_seg
                         )
                     if prior is not None:
+                        self.saved_depth += 1
                         prior_resolved = self._resolve_val(prior, scope)
+                        self.saved_depth -= 1
                         if isinstance(prior_resolved, HoconObject):
                             result = deep_merge_hocon_values(prior_resolved, result)
                 if result is not None:
@@ -511,7 +562,9 @@ class SubstitutionResolver:
                         root_seg = original_segments[0].text if original_segments else ""
                         prior = self.root.prior_values.get(root_seg)
                         if prior is not None:
+                            self.saved_depth += 1
                             prior_resolved = self._resolve_val(prior, scope)
+                            self.saved_depth -= 1
                             if isinstance(prior_resolved, HoconObject):
                                 result = deep_merge_hocon_values(prior_resolved, result)
                     if result is not None:

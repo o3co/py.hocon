@@ -15,7 +15,14 @@ from .fold_self_ref import (
     fold_or_skip_prior,
     string_segments_to_key,
 )
-from .types import ResObj, ResolverValue, is_res_obj, make_res_obj
+from .types import (
+    ResObj,
+    ResolverValue,
+    is_plain,
+    is_res_obj,
+    make_res_obj,
+    may_be_undefined,
+)
 
 __all__ = [
     "deep_merge_hocon_values",
@@ -24,6 +31,7 @@ __all__ = [
     "is_file_not_found_error",
     "lookup_path",
     "lookup_res_obj",
+    "merge_plain_into",
     "segments_to_key",
 ]
 
@@ -77,6 +85,25 @@ def deep_merge_hocon_values(base: HoconObject, overlay: HoconObject) -> HoconObj
     return HoconObject(merged)
 
 
+def merge_plain_into(obj: ResObj, k: str, over: ResolverValue, path: list[str]) -> bool:
+    """Merge *over* into *obj*'s field *k* when both are plain objects (see
+    ``is_plain``), and return whether it did. Nothing is saved. An older saved
+    value is dropped if it is out of date: an object is part of the merged one
+    already, and any other settled value is hidden by it. A substitution or
+    concatenation (`b = ${x}` before `b.c = 1`) stays: it may still give an
+    object to merge with."""
+    below = obj.fields.get(k)
+    if below is None or not is_res_obj(below) or not is_res_obj(over):
+        return False
+    if not is_plain(over) or not is_plain(below):
+        return False
+    saved = obj.prior_values.get(k)
+    if saved is not None and not may_be_undefined(saved):
+        del obj.prior_values[k]
+    deep_merge_res_obj_into(below, over, path)
+    return True
+
+
 def deep_merge_res_obj_into(
     dst: ResObj, src: ResObj, path_prefix: list[str] | None = None
 ) -> None:
@@ -86,6 +113,12 @@ def deep_merge_res_obj_into(
         child_prefix = [*path_prefix, k]
         full_key = string_segments_to_key(child_prefix)
         dst_val = dst.fields.get(k)
+        if (
+            dst_val is not None
+            and k not in src.prior_values
+            and merge_plain_into(dst, k, src_val, child_prefix)
+        ):
+            continue
         if dst_val is not None and is_res_obj(dst_val) and is_res_obj(src_val):
             # #120: save dst's pre-merge value as the prior at the OUTER level
             # even when both sides are objects and we recurse.
