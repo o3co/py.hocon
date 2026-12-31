@@ -8,22 +8,47 @@ on:
 permissions: {}
 
 jobs:
-  publish:
-    name: Publish to PyPI
+  test:
+    name: Test
     runs-on: ubuntu-latest
-    # Least-privilege: only the publish job needs write scope (contents for
-    # the GitHub Release, id-token for PyPI Trusted Publishing). Workflow-level
-    # `permissions: {}` denies by default so future jobs added here don't
-    # inherit write access without an explicit declaration.
     permissions:
-      contents: write
-      id-token: write
+      contents: read
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Fetch conformance corpus
+        run: make testdata
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --group dev
+
+      - name: Type check
+        run: mypy
+
+      - name: Test
+        run: python -m pytest
+
+  # Apart from `test`, so that the test tools never run where the package is
+  # built.
+  build:
+    name: Build the package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
 
@@ -40,24 +65,10 @@ jobs:
             echo "pyproject.toml already at $CURRENT — skipping bump"
           fi
 
-      - name: Fetch conformance corpus
-        run: make testdata
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e . --group dev
-
-      - name: Type check
-        run: mypy
-
-      - name: Test
-        run: python -m pytest
-
       - name: Build distributions
         run: |
           python -m pip install build
-          python -m build
+          python -m build --outdir release/dist
 
       - name: Extract CHANGELOG section for this tag
         # Pulls the section between `## [VERSION]` and the next `## [`
@@ -79,22 +90,48 @@ jobs:
             index($0, "## [" ver "]") == 1 { flag=1; next }
             flag && index($0, "## [") == 1 { flag=0 }
             flag
-          ' CHANGELOG.md > /tmp/release-notes.md
-          if [ ! -s /tmp/release-notes.md ]; then
+          ' CHANGELOG.md > release/notes.md
+          if [ ! -s release/notes.md ]; then
             echo "::error::No CHANGELOG section found for v${VERSION}; aborting release so an empty body doesn't ship"
             exit 1
           fi
+
+      - name: Hand the package over to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to PyPI
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    # The only job that can write to the repository or publish. It runs no code
+    # from the dependencies: no checkout, no install, no build.
+    # contents is for the GitHub Release, id-token for PyPI Trusted Publishing.
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Take the package from the build job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
 
       - name: Create GitHub Release
         # Runs before the PyPI upload so a Release-creation failure doesn't
         # leave a PyPI artifact published without a GitHub Release entry
         # (PyPI forbids re-uploading the same version, so a retry would fail
         # at the upload step and never reach this step again).
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
-          body_path: /tmp/release-notes.md
+          body_path: release/notes.md
           fail_on_unmatched_files: false
           make_latest: true
 
@@ -102,4 +139,6 @@ jobs:
         # Trusted Publishing (OIDC) — no API token. Requires this repo +
         # workflow file to be registered as a trusted publisher for the
         # `hocon-parser` project on PyPI (the dist name in pyproject.toml).
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/dist/
