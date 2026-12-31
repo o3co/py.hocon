@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: an include that is not closed, or that is followed by
+  something else on its line, is a `ParseError`
+  ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
+  these used to load; Lightbend rejects them.
+  - Each `(` needs its `)`, and no more: `include required("x.conf"` and
+    `include required("x.conf"))` are errors.
+  - A newline, a `,`, a `}` or the end of the document must follow:
+    `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
+    before `b`.
 - **BREAKING: E23 rule 1 decides which optional substitution breaks a cycle**
   (resolution-model §6.3,
   [xx.hocon#188](https://github.com/o3co/xx.hocon/pull/188)). A cycle used to
