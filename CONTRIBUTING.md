@@ -91,13 +91,14 @@ is not where a version is decided).
    recomputed from `pyproject.toml` and `docs/spec-compliance.md`).
 2. **Tag** the merged commit on `main` with `vX.Y.Z` and push the tag.
 3. **CI** (`release.yml`) then:
-   1. sets the version from the tag;
-   2. fetches the conformance corpus and runs mypy and the tests;
-   3. builds the sdist and wheel;
-   4. extracts the `## [X.Y.Z]` section of `CHANGELOG.md` as the release
+   1. fetches the conformance corpus and runs mypy and the tests;
+   2. in a second job, sets the version from the tag and builds the sdist and
+      wheel;
+   3. extracts the `## [X.Y.Z]` section of `CHANGELOG.md` as the release
       notes — a missing section fails the run before anything is published;
-   5. creates the GitHub Release, then publishes `hocon-parser` to PyPI via
-      Trusted Publishing.
+   4. in a third job, the only one with the rights to publish, creates the
+      GitHub Release, then publishes `hocon-parser` to PyPI via Trusted
+      Publishing. It installs and builds nothing.
 
 > **Do not** upload to PyPI by hand. PyPI never accepts the same version
 > twice, so a release has to go through the gated workflow.
