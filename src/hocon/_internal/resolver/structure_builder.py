@@ -39,7 +39,7 @@ from .types import (
     make_res_obj,
     separator_values,
 )
-from .utils import deep_merge_res_obj_into
+from .utils import deep_merge_res_obj_into, merge_plain_into
 
 __all__ = ["StructureBuilder"]
 
@@ -70,7 +70,7 @@ class StructureBuilder:
             else:
                 included = self.loader.load(path, required, qualifier.kind == "file")
             if len(path_prefix) > 0:
-                self._relativize_res_obj(included, path_prefix)
+                self._relativize_res_obj(included, path_prefix, set())
             deep_merge_res_obj_into(obj, included, path_prefix)
             return
 
@@ -104,6 +104,9 @@ class StructureBuilder:
         # go.hocon#134: a non-self-referential assignment is a *reset*.
         if not contains_self_ref(new_val, full_key):
             obj.reset_keys.add(head)
+
+        if merge_plain_into(obj, head, new_val, child_prefix):
+            return
 
         # Save prior value for self-referential substitution resolution.
         if existing is not None:
@@ -160,7 +163,14 @@ class StructureBuilder:
 
     # ---- Relativize substitution paths for nested includes ----
 
-    def _relativize_subst_paths(self, val: ResolverValue, prefix_segments: list[str]) -> None:
+    def _relativize_subst_paths(
+        self, val: ResolverValue, prefix_segments: list[str], done: set[int]
+    ) -> None:
+        # *done*: ids of the values already rewritten, since saved values are
+        # shared. The included tree keeps every one of them alive meanwhile.
+        if id(val) in done:
+            return
+        done.add(id(val))
         if is_subst(val):
             prefix_as_segments = [Segment(text, 0, 0) for text in prefix_segments]
             val.segments = [*prefix_as_segments, *val.segments]
@@ -168,17 +178,19 @@ class StructureBuilder:
             return
         if is_concat(val):
             for node in val.nodes:
-                self._relativize_subst_paths(node, prefix_segments)
+                self._relativize_subst_paths(node, prefix_segments, done)
             return
         if is_res_obj(val):
-            self._relativize_res_obj(val, prefix_segments)
+            self._relativize_res_obj(val, prefix_segments, done)
             return
         if isinstance(val, HoconArray):
             for item in val.items:
-                self._relativize_subst_paths(item, prefix_segments)
+                self._relativize_subst_paths(item, prefix_segments, done)
 
-    def _relativize_res_obj(self, obj: ResObj, prefix_segments: list[str]) -> None:
+    def _relativize_res_obj(
+        self, obj: ResObj, prefix_segments: list[str], done: set[int]
+    ) -> None:
         for val in obj.fields.values():
-            self._relativize_subst_paths(val, prefix_segments)
+            self._relativize_subst_paths(val, prefix_segments, done)
         for val in obj.prior_values.values():
-            self._relativize_subst_paths(val, prefix_segments)
+            self._relativize_subst_paths(val, prefix_segments, done)

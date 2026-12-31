@@ -376,7 +376,9 @@ def _fold_optional_self_ref_absent_inner(
 
 def clone_resolver_value(v: ResolverValue) -> ResolverValue:
     """Deep-clone a ResolverValue. Scalars share their reference (immutable and
-    identity-observable via ``separator_values``)."""
+    identity-observable via ``separator_values``), and so do the saved values
+    inside it: nothing changes them but relativization, which visits each value
+    once however often it is shared."""
     if is_subst(v):
         return SubstPlaceholder(
             [Segment(seg.text, seg.line, seg.col) for seg in v.segments],
@@ -393,8 +395,7 @@ def clone_resolver_value(v: ResolverValue) -> ResolverValue:
         out = ResObj()
         for k, val in v.fields.items():
             out.fields[k] = clone_resolver_value(val)
-        for k, val in v.prior_values.items():
-            out.prior_values[k] = clone_resolver_value(val)
+        out.prior_values = dict(v.prior_values)
         out.reset_keys = set(v.reset_keys)
         return out
     if isinstance(v, HoconArray):

@@ -15,7 +15,7 @@ from .fold_self_ref import (
     fold_or_skip_prior,
     string_segments_to_key,
 )
-from .types import ResObj, ResolverValue, is_res_obj, make_res_obj
+from .types import ResObj, ResolverValue, is_plain, is_res_obj, make_res_obj
 
 __all__ = [
     "deep_merge_hocon_values",
@@ -24,6 +24,7 @@ __all__ = [
     "is_file_not_found_error",
     "lookup_path",
     "lookup_res_obj",
+    "merge_plain_into",
     "segments_to_key",
 ]
 
@@ -77,16 +78,34 @@ def deep_merge_hocon_values(base: HoconObject, overlay: HoconObject) -> HoconObj
     return HoconObject(merged)
 
 
+def merge_plain_into(obj: ResObj, k: str, over: ResolverValue, path: list[str]) -> bool:
+    """Merge *over* into *obj*'s field *k* when both are plain objects (see
+    ``is_plain``), and return whether it did. Nothing is saved, and an older
+    saved value is dropped: it is out of date now."""
+    below = obj.fields.get(k)
+    if below is None or not is_res_obj(below) or not is_res_obj(over):
+        return False
+    if not is_plain(over) or not is_plain(below):
+        return False
+    obj.prior_values.pop(k, None)
+    deep_merge_res_obj_into(below, over, path)
+    return True
+
+
 def deep_merge_res_obj_into(
     dst: ResObj, src: ResObj, path_prefix: list[str] | None = None
 ) -> None:
     if path_prefix is None:
         path_prefix = []
+    # Keys merged with nothing saved: src's saved value is out of date there.
+    unsaved: set[str] = set()
     for k, src_val in src.fields.items():
         child_prefix = [*path_prefix, k]
         full_key = string_segments_to_key(child_prefix)
         dst_val = dst.fields.get(k)
-        if dst_val is not None and is_res_obj(dst_val) and is_res_obj(src_val):
+        if dst_val is not None and merge_plain_into(dst, k, src_val, child_prefix):
+            unsaved.add(k)
+        elif dst_val is not None and is_res_obj(dst_val) and is_res_obj(src_val):
             # #120: save dst's pre-merge value as the prior at the OUTER level
             # even when both sides are objects and we recurse.
             prior_existing = dst.prior_values.get(k)
@@ -113,7 +132,7 @@ def deep_merge_res_obj_into(
             dst.fields[k] = src_val
     # Carry over priors src has that dst lacks.
     for k, src_prior in src.prior_values.items():
-        if k not in dst.prior_values:
+        if k not in dst.prior_values and k not in unsaved:
             dst.prior_values[k] = src_prior
     # Propagate reset origin (union).
     for k in src.reset_keys:

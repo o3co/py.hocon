@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Nested objects merged over each other could take time and memory that
+  doubled with every level of nesting.** Each merge kept a full copy of the
+  lower object, with the copies already inside it. A file of 20 lines such as
+  `a.b.….k1 = 1`, 20 levels deep, took minutes and gigabytes. Previous values are now
+  shared, and objects without substitutions keep none, so such files load at
+  once. Where the objects do hold substitutions the previous values are still
+  needed; a document that needs more than about five million of them now fails
+  with a `ResolveError` (`too many overridden values to resolve`) instead of
+  running on. At 16 levels of nesting, 60 such lines still load.
+- **A value could be missing when its file was included under a key.** With
+  `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the included
+  file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include. A
+  previous value used twice had the include's key put before its paths twice.
+- **An overridden value could still be read after the object around it was
+  replaced.** `out = ${?p.q.r}` still read `p.q.r = 1` after `p.w = 5` and
+  `p.q = v`; a required `${p.q.r}` is now an error there.
+
 ## [1.14.4] - 2026-11-30
 
 **Patch.** A stray `}` at the top level of a document without root braces is
