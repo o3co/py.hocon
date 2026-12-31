@@ -71,7 +71,10 @@ def as_string(v: HoconValue) -> str | None:
 
 
 def as_number(v: HoconValue) -> float | None:
-    """Scalar coerced to a number via :func:`coerce_number` (lenient)."""
+    """Scalar coerced to a number via :func:`coerce_number` (lenient).
+
+    None also for number text past the range (``"1e999"``): never infinity.
+    """
     if isinstance(v, HoconScalar):
         return coerce_number(v.raw)
     return None

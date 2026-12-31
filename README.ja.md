@@ -234,9 +234,9 @@ hocon.parse_file(path, **opts)     # include はファイルのディレクト�
 | `get(path, default=None)` | 値 または `default` | 未解決 (`NotResolvedError`) |
 | `config[path]` | 値 | 不在なら `KeyError`、未解決なら `NotResolvedError` |
 | `get_string(path)` | `str` | 不在・型不一致・未解決 |
-| `get_number(path)` | `int \| float` | 不在・非数値・未解決 |
-| `get_int(path)` | `int` | 不在・非数値・未解決 |
-| `get_float(path)` | `float` | 不在・非数値・未解決 |
+| `get_number(path)` | `int \| float` | 不在・非数値・範囲外・未解決 |
+| `get_int(path)` | `int` | 不在・非数値・範囲外・未解決 |
+| `get_float(path)` | `float` | 不在・非数値・範囲外・未解決 |
 | `get_boolean(path)` | `bool` | 不在・型不一致・未解決 |
 | `get_duration(path, unit=None)` | `float` | 不在・型不一致・不正な duration・float の範囲外 (E21) |
 | `get_bytes(path, unit=None)` | `float` (bytes では `int`) | 不在・型不一致・不正または負の byte size・2^53 bytes 以上 |
@@ -255,7 +255,12 @@ hocon.parse_file(path, **opts)     # include はファイルのディレクト�
 | `render_hocon()` | `str` (HOCON テキスト) | 未解決 |
 
 `get_boolean` は `yes`/`no`・`on`/`off` も受け付けます。`get_number` は整数字句なら
-`int`、それ以外は `float` を返します。
+`int`、それ以外は `float` を返します。範囲外の数値は `ConfigError` になり、getter が
+無限大を返すことはありません。小数や指数表記は float の範囲を超えると範囲外です
+(例: クォートした文字列 `"1e999"`)。文字列に書いた整数は、Python の整数の桁数制限
+(既定 4300 桁) まで正確に読みます。ただし `get_float` は、float の範囲を超える整数も
+拒否します。クォートしない数値が float の範囲を超える場合は、整数でも、`parse` の
+時点で `ParseError` になります。
 
 `Config` はトップレベルキーに対する `collections.abc.Mapping` を実装します:
 イテレーション、`len(cfg)`、`dict(cfg)`、`**cfg`、`items()` / `values()` が使えます。

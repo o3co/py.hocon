@@ -9,7 +9,6 @@ is already idiomatic Python. Deferred-resolution state (``resolve`` /
 from __future__ import annotations
 
 import functools
-import math
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ from .coerce import (
     UnitReadError,
     coerce_boolean,
     coerce_number,
+    is_number_text,
     read_bytes,
     read_duration,
     read_period,
@@ -274,24 +274,24 @@ class Config(Mapping[str, Any]):
     def get_number(self, path: str) -> float | int:
         v = self._require_scalar(path)
         coerced = coerce_number(v.raw)
-        if coerced is not None:
-            # HOCON has no Infinity literal (S1.4, E19): text that overflows the
-            # float range (e.g. the quoted string "1e999") is not a number.
-            # Raise ConfigError here so get_int / get_float inherit it too.
-            if isinstance(coerced, float) and not math.isfinite(coerced):
-                raise ConfigError(
-                    f"number overflows the representable range at {path}: {v.raw!r}", path
-                )
-            return coerced
-        raise ConfigError(f"expected number at {path}, got {v.value_type}", path)
+        if coerced is None:
+            if is_number_text(v.raw):
+                raise _out_of_range(v.raw, path)
+            raise ConfigError(f"expected number at {path}, got {v.value_type}", path)
+        return coerced
 
     def get_int(self, path: str) -> int:
         """Convenience: :meth:`get_number` truncated to an ``int``."""
         return int(self.get_number(path))
 
     def get_float(self, path: str) -> float:
-        """Convenience: :meth:`get_number` as a ``float``."""
-        return float(self.get_number(path))
+        """Convenience: :meth:`get_number` as a ``float``. An integer past the
+        float range raises :class:`ConfigError`."""
+        n = self.get_number(path)
+        try:
+            return float(n)
+        except OverflowError:
+            raise _out_of_range(str(n), path) from None
 
     @_config_guarded
     def get_boolean(self, path: str) -> bool:
@@ -772,6 +772,10 @@ def _scalar_to_py(raw: str, value_type: ScalarValueType) -> Any:
         coerced = coerce_number(raw)
         return coerced if coerced is not None else raw
     return raw
+
+
+def _out_of_range(text: str, path: str) -> ConfigError:
+    return ConfigError(f"number overflows the representable range at {path}: {text!r}", path)
 
 
 R = TypeVar("R")
