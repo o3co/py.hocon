@@ -406,6 +406,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and TAB. A key is never triple-quoted (an LF in a key is written as `\n`):
   before, a key holding LF was triple-quoted and the output did not re-parse.
   DEL and C1 are still written verbatim.
+- **The error for a reserved `+` points at the number run's first `+`**, as in
+  go and rs ([ts.hocon#244](https://github.com/o3co/ts.hocon/issues/244)):
+  for `a = 1e+5.5` or `a = 1e+5-` the `ParseError` gave the column where the
+  run starts, and for `a = 1e+5+5` the second `+`. The message and what is
+  rejected are unchanged. An unexpected substitution after a root array is now
+  named as it is written (`'${?a.b}'`, was `'a.b'`).
 
 ## [1.14.2] - 2026-10-17
 

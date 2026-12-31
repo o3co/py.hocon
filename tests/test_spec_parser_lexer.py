@@ -114,6 +114,16 @@ class TestS6Whitespace:
         assert "newline" in _token_kinds("a\nb")
 
 
+def test_substitution_token_carries_its_source_text() -> None:
+    text = '${? a."b\\tc" . d []}'
+    tokens = tokenize(f"\ufeffx{text}y")
+    assert [(t.kind, t.value, t.col) for t in tokens[:3]] == [
+        ("unquoted", "x", 1),
+        ("subst", text, 2),
+        ("unquoted", "y", 2 + len(text)),
+    ]
+
+
 class TestS8_7NoUnquotedEscapes:
     """S8.7 — no escape sequences in unquoted strings: a backslash terminates
     the unquoted run and is itself rejected, never decoded."""
