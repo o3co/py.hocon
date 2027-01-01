@@ -410,6 +410,10 @@ class _Lexer:
         cur_line = 0
         cur_col = 0
 
+        # Whitespace not yet known to belong to the path. What follows the `${`
+        # and what precedes the `}` or a `[]` suffix does not; any other, next to
+        # a dot too, is part of the path element it touches, as in a key (E13,
+        # resolution-model §1.3, xx.hocon#199).
         pending_ws = ""
         segments: list[Segment] = []
         last_dot: tuple[int, int] | None = None
@@ -448,19 +452,22 @@ class _Lexer:
             elif ch == '"':
                 q_line = start_line  # substitutions cannot span newlines
                 q_col = self.col
-                if cur_started:
+                if cur_started or last_dot is not None:
                     cur_text += pending_ws
                 pending_ws = ""
                 self._advance()  # consume opening '"'
                 decoded = self._read_quoted_string_body(q_line, q_col)
                 cur_text += decoded
                 if not cur_started:
-                    cur_line = q_line
-                    cur_col = q_col
+                    if last_dot is None:
+                        cur_line, cur_col = q_line, q_col
                     cur_started = True
             elif _is_unquoted_subst_char(ch):
                 # S8.6: a segment beginning with '-' must be followed by a digit.
-                if ch == "-" and not cur_started and not _is_decimal_digit(self._peek(1)):
+                # Whitespace after a dot starts the segment, so a '-' behind it
+                # does not.
+                at_start = not cur_started and (last_dot is None or pending_ws == "")
+                if ch == "-" and at_start and not _is_decimal_digit(self._peek(1)):
                     after = "EOF" if self._peek(1) == "" else _json_char(self._peek(1))
                     raise ParseError(
                         f"unquoted path segment cannot begin with '-' unless followed by "
@@ -469,25 +476,37 @@ class _Lexer:
                         self.col,
                     )
                 u_col = self.col
-                if cur_started:
+                if cur_started or last_dot is not None:
                     cur_text += pending_ws
                 pending_ws = ""
                 if not cur_started:
-                    cur_line = start_line
-                    cur_col = u_col
+                    if last_dot is None:
+                        cur_line, cur_col = start_line, u_col
                     cur_started = True
                 while self.pos < len(self.input) and _is_unquoted_subst_char(self._peek()):
+                    if self._peek() == "/" and self._peek(1) == "/":
+                        # A comment starts here (S2.1), so nothing closes the
+                        # substitution (xx.hocon#200).
+                        raise ParseError(
+                            "'//' starts a comment, which is not allowed inside ${...} "
+                            "(quote the path element to use '//' as text)",
+                            start_line,
+                            self.col,
+                        )
                     cur_text += self._advance()
             elif ch == ".":
                 dot_col = self.col
-                pending_ws = ""
                 if not cur_started:
-                    raise ParseError("empty segment in path", start_line, dot_col)
+                    if last_dot is None or pending_ws == "":
+                        raise ParseError("empty segment in path", start_line, dot_col)
+                    # Only whitespace between two dots: an element of its own.
+                cur_text += pending_ws
+                pending_ws = ""
                 segments.append(Segment(cur_text, cur_line, cur_col))
                 cur_text = ""
                 cur_started = False
-                cur_line = 0
-                cur_col = 0
+                # The next element starts right after the dot, whitespace included.
+                cur_line, cur_col = start_line, dot_col + 1
                 last_dot = (start_line, dot_col)
                 self._advance()
             elif _is_hocon_newline(ch):

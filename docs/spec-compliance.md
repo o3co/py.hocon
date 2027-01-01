@@ -243,7 +243,7 @@ Citation shorthand used on `tests:` lines:
   tests: corpus: unquoted-parens/up01–up06 (parens-not-forbidden clarification), unquoted-forbidden/uf04 (backtick inside quotes is content); error: unquoted-forbidden/uf01–uf03 (backtick in value / key / mid-token), unquoted-starts/us15 (`1e+x`); `tests/test_issue68_path_empty_segment.py`; `tests/test_e8_plus_reserved.py` (`+` mid-run in value and key position, exponent sign accepted)
   status: ✅ — the whole forbidden set is rejected outside quotes. `` ` `` leaked through until [xx.hocon#68](https://github.com/o3co/xx.hocon/issues/68); `+` inside an unquoted run (`foo+bar`, `1+2`, `1e+x`) was accepted as text until the E8 `+` reservation fix, and now only survives as a number's exponent sign (`1e+5`). Parens stay unreserved (xx.hocon#34).
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
-  tests: corpus: unquoted-starts/us05 (`a = 123// rest of line` → `123`)
+  tests: corpus: unquoted-starts/us05 (`a = 123// rest of line` → `123`); tests/test_comment_start_in_substitution.py (inside `${…}`)
   status: ✅
 - **S8.3** Initial token `true`/`false`/`null` parsed as keyword — §Unquoted strings (L250)
   tests: smoke: test_parse_scalars_and_nesting (`true` / `null`); corpus: test04 (incidental — `write-skew = true`, `blocking-allowed = false`)
@@ -345,7 +345,7 @@ Citation shorthand used on `tests:` lines:
 ### S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: corpus: path-expr-whitespace/pw01–pw05, pw07; subst-tokenize/st05; key-hyphen-position/kh02, kh07
+  tests: corpus: path-expr-whitespace/pw01–pw05, pw07; subst-tokenize/st05; key-hyphen-position/kh02, kh07; tests/test_whitespace_next_to_dot_in_substitution.py
   status: ✅
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
   tests: corpus: subst-tokenize/st03, st04, st06, st18; test02 (`${"a.b.c"}` → 103)
