@@ -147,6 +147,26 @@ def test_a_partial_result_does_not_remember_the_source() -> None:
     assert done.to_object() == {"x": 3, "y": {"k": 1}, "m": 3}
 
 
+# Lightbend has no answer here (ConfigException.BugOrBroken).
+@pytest.mark.parametrize(
+    ("receiver", "src", "fallback", "want"),
+    [
+        # never joined: a later value hides it
+        ("x = ${a}[1]\nx = ${b}\ny = ${m}", "a = 2\nb = 5", "m = 3", {"x": 5, "y": 3, "m": 3}),
+        # joined once the object can be read as a list
+        ("x = ${l}{0 = 1, 0 = ${m}}", "l = [7]", "m = 2", {"x": [7, 2], "m": 2}),
+    ],
+)
+def test_pieces_that_do_not_join_yet_are_kept(
+    receiver: str, src: str, fallback: str, want: Any
+) -> None:
+    left = deferred(receiver).resolve_with(
+        source(src), allow_unresolved=True, use_system_environment=False
+    )
+    done = left.with_fallback(source(fallback)).resolve(use_system_environment=False)
+    assert done.to_object() == want
+
+
 def test_a_value_used_twice_is_not_changed_by_what_is_written_on_it() -> None:
     left = deferred("x = ${o}{j = 1}\nx.k = 5\nx.l.a = 6\ny = ${o}\nz = ${m}").resolve_with(
         source("o = {k = 1, l = {a = 1}}"), allow_unresolved=True, use_system_environment=False
