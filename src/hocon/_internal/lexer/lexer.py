@@ -477,6 +477,15 @@ class _Lexer:
                     cur_col = u_col
                     cur_started = True
                 while self.pos < len(self.input) and _is_unquoted_subst_char(self._peek()):
+                    if self._peek() == "/" and self._peek(1) == "/":
+                        # A comment starts here (S2.1), so nothing closes the
+                        # substitution (xx.hocon#200).
+                        raise ParseError(
+                            "'//' starts a comment, which is not allowed inside ${...} "
+                            "(quote the path element to use '//' as text)",
+                            start_line,
+                            self.col,
+                        )
                     cur_text += self._advance()
             elif ch == ".":
                 dot_col = self.col
