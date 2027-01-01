@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from ...value import HoconObject, HoconScalar, HoconValue
+from ...value import HoconObject, HoconValue
 from ..parser.ast import AstNode
 from .convert import (
     Placeholder,
@@ -28,6 +28,7 @@ from .convert import (
 )
 from .include_loader import IncludeLoader
 from .merge import fallback
+from .replace import replace
 from .structure_builder import StructureBuilder
 from .substitution_resolver import SubstitutionResolver
 from .types import ResolveOptions
@@ -44,10 +45,8 @@ __all__ = [
     "resolve",
     "resolve_tree",
     "resolve_with_tree",
-    "same_marks",
     "strip_placeholders",
     "tree_from_value",
-    "tree_key_shape",
     "val_contains_placeholders",
     "with_fallback_tree",
 ]
@@ -72,13 +71,20 @@ def resolve_tree(tree: Tree, opts: ResolveOptions) -> HoconValue:
     return to_hocon(SubstitutionResolver(tree, opts).resolve())
 
 
-def resolve_with_tree(receiver: Tree, source: Tree, opts: ResolveOptions) -> HoconValue:
-    """Phase 2 for ``resolve_with``: the receiver resolved with the source as
-    its fallback for lookups (the caller keeps only the receiver's keys).
-    The §10.3 weight budget counts the receiver's values plus the source's,
-    each as its own root, not the merged lookup tree's."""
-    merged = with_fallback_tree(receiver, source)
-    return to_hocon(SubstitutionResolver(merged, opts, (receiver, source)).resolve())
+def resolve_with_tree(
+    receiver: Tree, source: HoconObject, opts: ResolveOptions
+) -> tuple[HoconValue, Tree | None]:
+    """Phase 2 for ``resolve_with``: the receiver resolved with each
+    substitution looked up in ``source`` instead of the receiver. If something
+    is left unresolved (``allow_unresolved``), also the tree of the result, in
+    which what was found is in place."""
+    src = tree_from_hocon(source, copied=True)
+    env = opts.env if opts.use_system_environment is not False else None
+    resolver = SubstitutionResolver(replace(receiver, src, env, for_later=False), opts)
+    result = to_hocon(resolver.resolve())
+    if not val_contains_placeholders(result):
+        return result, None
+    return result, replace(receiver, src, env, for_later=True)
 
 
 def resolve(ast: AstNode, opts: ResolveOptions) -> HoconValue:
@@ -105,7 +111,7 @@ def with_fallback_tree(receiver: Tree, fallback_tree: Tree) -> Tree:
 
 
 def tree_from_value(value: HoconObject) -> Tree:
-    """A resolved object as a tree (for ``with_fallback`` / ``resolve_with``)."""
+    """A resolved object as a tree (for ``with_fallback``)."""
     return tree_from_hocon(value)
 
 
@@ -113,21 +119,6 @@ def partial_root(tree: Tree) -> HoconObject:
     """The resolved part of an unresolved tree: :func:`pending_view` without
     its placeholders (an object keeps its resolved fields)."""
     return strip_placeholders(pending_view(tree))[0]
-
-
-def tree_key_shape(tree: Tree) -> HoconObject:
-    """The keys a tree defines, for ``resolve_with`` (E12 decision 9). A key
-    whose top assignment is an object is walked into (adjacent object
-    assignments are already one merged object); any other key is a null,
-    which keeps its whole resolved value. This is the shape py.hocon used
-    before the window: a field whose top is an object keeps only the keys
-    written in it, and a field whose top is a substitution keeps everything
-    the substitution brings in."""
-    fields: dict[str, HoconValue] = {}
-    for k, s in tree.fields.items():
-        top = s.stack[0]
-        fields[k] = tree_key_shape(top) if isinstance(top, Obj) else HoconScalar("", "null")
-    return HoconObject(fields)
 
 
 def strip_placeholders(v: HoconObject) -> tuple[HoconObject, bool]:

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `resolve_with` looks substitutions up in the source only
+  ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
+  Lightbend does. It used to look in the receiver first: with the receiver
+  `x = ${a}`, `a = 1`, a source `a = 2` gave `x = 1`, and a source without `a`
+  too. Now `x` is 2, and without `a` in the source it is a `ResolveError`
+  (for `${?a}`, `x` is left out).
+  - The source's own value at a key of the receiver is never merged in:
+    `a.x = ${?m}` with a source `a.x = 2` and no `m` gives `a = {}`.
+  - A look-back still reads the receiver's own earlier value: `a = [1]`,
+    `a += 2` is `[1, 2]` whatever the source holds.
+  - After a partial `resolve_with` (`allow_unresolved=True`) the values found are
+    in place, and optional substitutions not found are left out. A later
+    resolve looks up what is left in the result and its fallbacks.
+
+  **Workaround**: to look up in the receiver too, pass both as the source:
+  `cfg.resolve_with(cfg.with_fallback(source).resolve())`.
 - **BREAKING: an include that is not closed, or that is followed by
   something else on its line, is a `ParseError`
   ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
@@ -258,8 +274,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value of the document (a value weighs 1, plus 1 per 16 UTF-8 bytes of scalar
   text; keys weigh nothing; under `allow_unresolved` an unresolved value
   weighs 1 plus what it keeps: a concatenation each resolved piece, a field
-  every entry of its stack; for `resolve_with` the receiver's values
-  and the source's count). Past either limit it fails with the new
+  every entry of its stack). Past either limit it fails with the new
   `hocon.ResolutionLimitError` (its message contains "resolution limit
   exceeded after a cycle break", after the origin description when one is
   given), a subclass of `ResolveError`; no optional substitution catches

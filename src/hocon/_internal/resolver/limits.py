@@ -7,8 +7,7 @@ substitution meeting only its own marker) arms the limits. They stay armed until
 outermost active substitution frame finishes: that is the break's region.
 While armed, a resolve may start at most :data:`LOOKUP_LIMIT` lookups and
 build at most :data:`WEIGHT_PER_VALUE` × V weight units, V being the number of
-values in the documents resolved together (the receiver and the source of a
-``resolve_with``, each counted as its own root). Past either limit it fails with
+values in the document. Past either limit it fails with
 :class:`~hocon.errors.ResolutionLimitError`, which no optional catches.
 
 The resolver tells :class:`Limits` where it is (a frame starts or ends, a
@@ -17,8 +16,6 @@ about counting and weighing lives here.
 """
 
 from __future__ import annotations
-
-from collections.abc import Sequence
 
 from ...errors import ResolutionLimitError
 from .merge import is_whitespace_string
@@ -81,8 +78,8 @@ def _utf8_length(text: str) -> int:
 class Limits:
     """The §10.3 state of one resolve."""
 
-    def __init__(self, documents: Sequence[Obj], origin: str | None = None) -> None:
-        self._documents = documents
+    def __init__(self, document: Obj, origin: str | None = None) -> None:
+        self._document = document
         self._origin = origin  # the origin description errors start with
         self._budget: int | None = None  # B, counted the first time it is needed
         self.armed = False
@@ -100,7 +97,7 @@ class Limits:
             # V is a property of the document, which never changes while
             # resolving, so counting it at the first charge gives the value
             # counted before resolving.
-            self._budget = WEIGHT_PER_VALUE * sum(document_values(d) for d in self._documents)
+            self._budget = WEIGHT_PER_VALUE * document_values(self._document)
         return self._budget
 
     # ---- where the resolver is

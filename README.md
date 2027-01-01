@@ -487,6 +487,10 @@ result.has("key")        # False — source keys excluded
 result.get_string("r")   # "val"
 ```
 
+It replaces each `${...}` of the receiver by the value the source has at that path (or
+else the environment's). The receiver's own value there is not read, as in Lightbend; to
+look there too, pass `receiver.with_fallback(source).resolve()` as the source.
+
 ## Error Types
 
 ```python

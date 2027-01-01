@@ -13,10 +13,11 @@ on its path, each restricted to the next key (§3.3, §3.4).
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable
 from typing import Literal
 
 from ...errors import NotResolvedError, ResolveError
+from .env import from_env
 from .limits import Limits
 from .memo import Memo, RawSubstKey
 from .merge import Overlay, consolidate, fallback, fold_entries, is_whitespace_string
@@ -90,9 +91,7 @@ class _KeptValueHides(Exception):  # noqa: N818 (internal signal, not an error)
 
 
 class SubstitutionResolver:
-    def __init__(
-        self, root: Obj, opts: ResolveOptions, documents: Sequence[Obj] | None = None
-    ) -> None:
+    def __init__(self, root: Obj, opts: ResolveOptions) -> None:
         self.root = root
         self.opts = opts
         self.memo = Memo()
@@ -104,11 +103,8 @@ class SubstitutionResolver:
         self.substituted: dict[tuple[int, int], tuple[Substituted, Obj]] = {}
         # §6.1: the active (Subst, View) pairs.
         self.active: set[tuple[Hashable, ViewKey]] = set()
-        # §10.3: the limits after a cycle break. V counts ``documents``, the
-        # documents resolved together (default: the root alone).
-        self.limits = Limits(
-            documents if documents is not None else (root,), opts.origin_description
-        )
+        # §10.3: the limits after a cycle break.
+        self.limits = Limits(root, opts.origin_description)
         self.use_env = opts.use_system_environment is not False
         self.allow_unresolved = bool(opts.allow_unresolved)
         # §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
@@ -611,6 +607,8 @@ class SubstitutionResolver:
 
     def _resolve_subst(self, s: Subst, view: View, restrict: Rest | None) -> Result:
         """§6.1 (with the substitution memo of §5.1) around the lookup of §7.2."""
+        if s.undefined:
+            return self._undefined(s)
         hit = self.memo.subst(s)
         if hit is not None:
             result, computed_in = hit
@@ -653,7 +651,7 @@ class SubstitutionResolver:
             # §5.4: what find memoized is kept if the leaf's resolution re-enters.
             mark = self.memo.mark()
             if slot is None:
-                env = self._from_env(s)  # step 3
+                env = from_env(self.opts.env, s) if self.use_env else None  # step 3
                 if env is not None:
                     r = env
                 elif empty is not None:
@@ -754,33 +752,6 @@ class SubstitutionResolver:
             held = (Substituted(r, s, s.path), r)
             self.substituted[key] = held
         return held[0]
-
-    def _from_env(self, s: Subst) -> Val | None:
-        """§7.2 step 3 (E17): the full dotted path first, then the original."""
-        if not self.use_env:
-            return None
-        names = [".".join(s.path)]
-        if s.prefix_len > 0:
-            names.append(".".join(s.path[s.prefix_len :]))
-        env = self.opts.env
-        if s.list_suffix:
-            # S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is
-            # set wins entirely.
-            for base in names:
-                if f"{base}_0" not in env:
-                    continue
-                items: list[Val] = []
-                i = 0
-                while f"{base}_{i}" in env:
-                    items.append(Scalar(env[f"{base}_{i}"], "string", True))
-                    i += 1
-                return Lst(items, built=True)
-            return None
-        for name in names:
-            value = env.get(name)
-            if value is not None:
-                return Scalar(value, "string", True)
-        return None
 
     def _undefined(self, s: Subst) -> Result:
         """§7.2 step 4: nothing found anywhere."""

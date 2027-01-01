@@ -54,6 +54,7 @@ __all__ = [
     "is_whitespace_string",
     "join",
     "merge_included",
+    "push_top",
     "write",
 ]
 
@@ -615,7 +616,7 @@ def write(obj: Obj, k: str, top: Stack, path: Path) -> None:
         ex.stack = top
         return
     if len(top) > 1 or len(st) > 1 or isinstance(st[0], (Subst, Concat, Unresolved)):  # F3 / F4
-        _push_top(ex, top)
+        push_top(ex, top)
         return
     t, e = top[0], st[0]
     if isinstance(t, Obj) and isinstance(e, Obj):  # F5, into e
@@ -632,10 +633,10 @@ def write(obj: Obj, k: str, top: Stack, path: Path) -> None:
     if isinstance(t, Obj) and is_resolved(t):  # F6
         ex.stack = [_flagged(t)]
         return
-    _push_top(ex, top)  # F6 with an unresolved object, F7
+    push_top(ex, top)  # F6 with an unresolved object, F7
 
 
-def _push_top(slot: Slot, top: Stack) -> None:
+def push_top(slot: Slot, top: Stack) -> None:
     """Put ``top`` (top first) on top of ``slot``'s stack, in place."""
     st = slot.stack
     if not isinstance(st, deque):

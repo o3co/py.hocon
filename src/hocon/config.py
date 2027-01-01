@@ -23,10 +23,8 @@ from ._internal.resolver.resolver import (
     probe_scalar,
     resolve_tree,
     resolve_with_tree,
-    same_marks,
     strip_placeholders,
     tree_from_value,
-    tree_key_shape,
     val_contains_placeholders,
     with_fallback_tree,
 )
@@ -482,8 +480,26 @@ class Config(Mapping[str, Any]):
         allow_unresolved: bool = False,
         use_system_environment: bool = True,
     ) -> Config:
-        """Resolve receiver substitutions using ``source`` as lookup context;
-        source's keys are NOT merged into the result (E12 decisions 9, 10)."""
+        """Resolve substitutions by looking them up in ``source`` (E12
+        decisions 9, 10).
+
+        Each ``${...}`` of this config is replaced by the value ``source`` has
+        at its path, or else by the environment's. This config's own value at
+        that path is **not** read (as in Lightbend), and no key of ``source``
+        is added to the result: it has the keys of this config, and those
+        inside the values that were put in.
+
+        A look-back is not looked up in ``source``: in ``a = [1]`` followed by
+        ``a = ${a} [2]`` or ``a += 2``, it reads this config's earlier value.
+
+        To read this config's own values too, pass them as the source:
+        ``cfg.resolve_with(cfg.with_fallback(source).resolve())``.
+
+        Under ``allow_unresolved``, a required substitution that is not found
+        stays unresolved, an optional one is left out. The result is a config
+        like any other: a later resolve looks up what is left in it.
+
+        Raises :class:`NotResolvedError` when ``source`` is not resolved."""
         if not source.is_resolved():
             raise NotResolvedError("source")
         if self._resolved:
@@ -495,33 +511,19 @@ class Config(Mapping[str, Any]):
             )
 
         receiver_tree = self._res_obj_root or tree_from_value(self._root)
-        src_tree = tree_from_value(source._root)
-
         resolve_opts = self._effective_resolve_opts(allow_unresolved, use_system_environment)
-        resolved = resolve_with_tree(receiver_tree, src_tree, resolve_opts)
+        resolved, left = resolve_with_tree(receiver_tree, source._root, resolve_opts)
         if not isinstance(resolved, HoconObject):
             raise RuntimeError("resolve_with: expected object root")
 
-        receiver_shape = tree_key_shape(receiver_tree)
-        filtered = _filter_by_receiver_shape(resolved, receiver_shape)
-
-        if allow_unresolved:
-            stripped, had_placeholders = strip_placeholders(filtered)
-            return Config(
-                stripped,
-                resolved=not had_placeholders,
-                parse_base_dir=self._parse_base_dir,
-                origin_description=self._origin_description,
-                res_obj_root=receiver_tree if had_placeholders else None,
-                resolve_opts=resolve_opts if had_placeholders else None,
-                pending=filtered if had_placeholders else None,
-            )
-
         return Config(
-            filtered,
-            resolved=True,
+            strip_placeholders(resolved)[0] if left is not None else resolved,
+            resolved=left is None,
             parse_base_dir=self._parse_base_dir,
             origin_description=self._origin_description,
+            res_obj_root=left,
+            resolve_opts=resolve_opts if left is not None else None,
+            pending=resolved if left is not None else None,
         )
 
     @_config_guarded
@@ -801,19 +803,6 @@ def _hocon_to_py(v: HoconValue) -> Any:
     if isinstance(v, HoconArray):
         return [_hocon_to_py(item) for item in v.items]
     return {k: _hocon_to_py(val) for k, val in v.fields.items()}
-
-
-def _filter_by_receiver_shape(resolved: HoconObject, receiver_shape: HoconObject) -> HoconObject:
-    fields: dict[str, HoconValue] = {}
-    for k, rv in resolved.fields.items():
-        if k not in receiver_shape.fields:
-            continue
-        receiver_val = receiver_shape.fields[k]
-        if isinstance(rv, HoconObject) and isinstance(receiver_val, HoconObject):
-            fields[k] = _filter_by_receiver_shape(rv, receiver_val)
-        else:
-            fields[k] = rv
-    return same_marks(resolved, HoconObject(fields))
 
 
 # RFC 8259 JSON number grammar — gates the numeric render fast-path.

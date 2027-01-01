@@ -414,9 +414,22 @@ class Subst:
     (§10.1, §11 J8 [o3co]). Marked by instance, a merged-leaf look-back that
     rebuilds the object every round created a fresh marker every round and
     recursed without bound (rv150, rv152, rv153).
+
+    ``undefined`` is set by :mod:`.replace`, never by a parse: nothing defines
+    it, whatever the document holds at its path, so it is not looked up.
     """
 
-    __slots__ = ("col", "line", "list_suffix", "marker", "optional", "path", "prefix_len", "root")
+    __slots__ = (
+        "col",
+        "line",
+        "list_suffix",
+        "marker",
+        "optional",
+        "path",
+        "prefix_len",
+        "root",
+        "undefined",
+    )
 
     def __init__(
         self,
@@ -427,6 +440,7 @@ class Subst:
         line: int = 0,
         col: int = 0,
         root: Subst | None = None,
+        undefined: bool = False,
     ) -> None:
         self.path = path
         self.optional = optional
@@ -435,6 +449,7 @@ class Subst:
         self.line = line
         self.col = col
         self.root = root
+        self.undefined = undefined
         # The root outlives the resolve (the tree holds it), so its id is a
         # stable part of the marker.
         self.marker: Hashable = id(self) if root is None else (id(root), path)
