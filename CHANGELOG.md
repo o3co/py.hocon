@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2027-01-01
+
+**Minor, with breaking changes.** py.hocon now reads substitutions,
+self-references and merges as Lightbend 1.4.10 does, through a new resolution
+layer that the four o3co implementations (go, rs, ts and py) share. Most
+configs read the same; some that loaded before are now an error, and a few give
+another value. Start with "Upgrading from 1.14", just below. "Before" means
+1.14.6, the last 1.14 release.
+
+Parsing takes about as long as in 1.14, and up to about 1.4 times as long for a
+large config with many substitutions.
+
+### Upgrading from 1.14
+
+**Values that change without an error.** Look for these first, or load your
+configs with both versions and compare the results.
+
+| In a config | 1.14 | 1.15.0 | To keep the old value |
+| --- | --- | --- | --- |
+| `a = -.5` | the number -0.5 | the text `"-.5"` | `a = -0.5` |
+| `c = ${d}`, then `c.x += 1` and `c.x += 2` on two lines (with `d { x = [] }`) | `[1, 2]` | `[2]`: the first append is lost | `c { x += 1, x += 2 }` |
+| `a = [init]`, `a = [${?a}, x]` | `[[init], x]` | `[x]` | `a0 = [init]`, `a = [${a0}, x]`; to extend the list, `a = ${?a} [x]` |
+| `c { x = 1 }`, `c.all = ${?c}` | `c.all` is `{ x = 1 }` | `c.all` is left out | Copy from a key outside `c` |
+| `a = { x = 1 }`, `a = ${?UNSET}`, `a = { y = 2 }` | `{ y = 2 }` | `{ x = 1, y = 2 }` | To drop `x`, `a = null` before the last line |
+| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Remove `a = 1` |
+| `${?a . b}` | finds what `a.b = 1` sets | finds what `a . b = 1` sets, or nothing | `${?a.b}` |
+
+**Configs that no longer load:**
+
+| In a config | Write instead |
+| --- | --- |
+| `path = ${p}:/extra`, `addr = host:80`, `a = x=y` | Quote the `:` or `=`: `${p}":/extra"`, `"host:80"`, `"x=y"` |
+| A tab or another control character inside `"…"` | An escape, `"a\tb"` |
+| `a = -.5e+3` | `a = -0.5e+3` |
+| `b = ${a}`, where `a = ${?UNSET}` has no value | `b = ${?a}`, or a default for `a` |
+| `a = ${?UNSET} ${x}`, where `x` is a list or an object | No space: `a = ${?UNSET}${x}` |
+| `o = { old = ${o}, v = 2 }` or `a = [${a}, x]`: a required reference to the key it is written in | Give the earlier value its own key: `o0 { v = 1 }`, `o = { old = ${o0}, v = 2 }` |
+| `a = ${b.k}` on a line before `b = 5` and `b = { k = ${c} }`: an object with a substitution, over a value that is not an object | Move `a` below `b`, or remove `b = 5` |
+| `a = [1] text` or `a = [1] { x = 1 }`, even if a later line sets `a` again | Remove the line |
+| `+=` inside a list: `l = [{ k += 1 }]` | `l = [{ k = [1] }]` |
+| `include "x.conf" b = 2` on one line | A newline or a comma before `b` |
+| `${x//y}`, `${?x//y}` | `${"x//y"}`, `${?"x//y"}` |
+| `${a . b}` | `${a.b}` |
+
+**Code that calls the library:**
+
+- `resolve_with` looks substitutions up in the source only, no longer in the
+  receiver first.
+- Under `allow_unresolved`, `resolve()` itself can raise `NotResolvedError`,
+  which is a `ConfigError` and not a `ResolveError`; the scalar getters raise
+  `ConfigError` for a wrong type before they look at whether a value is
+  resolved.
+- Number text past the float range, such as `"1e999"`, raises `ConfigError`;
+  `get_number`, `get_float` and `decode` to `float` used to return `inf`.
+- `decode` to `int` no longer takes underscores, non-ASCII digits or
+  non-ASCII whitespace.
+- `"\uD83D\uDE00"` is one character, no longer two lone code units.
+- `ResolutionLimitError` is a new subclass of `ResolveError`, for a config
+  with a large web of optional cycles.
+
+Rarer cases, and the reasons, are in the entries below.
+
 ### Changed
 
 - **BREAKING: `//` outside quotes inside `${…}` is a parse error
@@ -151,7 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordered stack of all its assignments (built at parse time with Lightbend's
   fallback rules), and a substitution looks back at the part of its own
   field's stack below it, instead of the single saved "prior" value the
-  resolver kept before. Ships in the window's lockstep minor.
+  resolver kept before.
 
   **Inputs that now error** (as in Lightbend 1.4.10, the oracle since
   xx.hocon#141), with workarounds:
@@ -162,10 +224,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     reference was dropped silently. **Workaround**: `${?a}`, or give the
     optional a default.
   - A required self-reference with nothing below it inside a concatenation
-    entry (`foo : "x "${foo.a}`, then `foo : { a : 1 }`), and a list entry
-    that reads its own field (`foo : [${foo.a}]` over a later
-    `foo : { b : 2 }`): a list entry gets no look-back, so it reads the
-    final value (#127). **Workaround**: `${?foo.a}`.
+    entry (`foo : "x "${foo.a}`, then `foo : { a : 1 }`). **Workaround**:
+    `${?foo.a}`.
+  - A list entry or a field of an object that reads the key it is written in:
+    it gets no look-back, so it reads the final value, which is a cycle
+    (#127). `a = [init]`, `a = [${a}, x]` was `[[init], x]`; `a = { b = 1 }`,
+    `a = [${a.b}]` was `[1]`; `o = { v = 1 }`, `o = { old = ${o}, v = 2 }`
+    kept the old `o` in `old`. With `${?a}` the entry is left out.
+    **Workaround**: give the earlier value its own key; to extend a list,
+    `a = ${a} [x]`.
+  - A reference to a key of an object that holds a substitution and is written
+    over a value that is not an object, if the reference is resolved first:
+    `a = ${b.k}`, `b = 5`, `b = { k = ${c} }`, `c = 2` was `a = 2`.
+    **Workaround**: move `a` below `b`, or remove `b = 5`.
+  - A list or an object written next to text, or next to the other kind, is an
+    error when the document is parsed, also if a later line replaces the value
+    (`a = [1] x`, `a = 2`) — E5, as in Lightbend 1.4.10. Before, only the
+    value that was kept was checked. **Workaround**: remove the line.
   - A cycle that only an optional substitution closes, where the
     substitution that re-enters it is required (`d = yes${?c}`,
     `c = ${d}`; `e += ${?c}`, `c = ${e}`; zig-hocon rows 024, 025, 039,
@@ -180,20 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`a = ${?absent} ${x}` with `x = [1]`): the whitespace is a string, so
     this is a concatenation type error. **Workaround**: drop the space
     (`${?absent}${x}`).
-  - Any text after a list or an object in a concatenation, other than
-    whitespace, is a type error, also when a substitution brings it in or
-    the list comes from one (`b = ${a}x` with `a = [1]`; `c = [1] ${x}` with
-    `x = s`) — E5, now as in Lightbend 1.4.10. Written literally, as in
-    `a = { b: 1 } x`, it was already an error; it is now raised when the
-    document is parsed, also with `resolve_substitutions=False`.
-    **Workaround**: quote the text into its own field, or drop it.
-  - An object substituted over a field's earlier assignments no longer hides
-    them (below), so they are evaluated: `r = null`, `r = { y = 1 }`,
-    `a = { x = ${missing} }`, `a = ${r}` is an error (zig-hocon
-    duplicate-keys-and-object-merging/015). **Workaround**: fix or remove
-    the earlier assignment.
 
-  **Wrong values corrected** (now Lightbend's):
+  **Values that change** (now Lightbend's):
   - A stack of three or more assignments no longer loses its bottom layer,
     and an included file keeps the including file's earlier values
     (#125, #115).
@@ -202,14 +265,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Look-back and aliases: an alias read inside a look-back sees the field's
     lower layers; an object below a substitution looks forward; a path into
     a self-referential field looks back (#127).
-  - A substituted object does not carry "ignore fallbacks" from its own
-    field's history (Lightbend 1.4.10): with `r = null`, `r = ${v}`,
-    `a = { helper = 0 }`, `a = ${r}` keeps `helper` next to `r`'s keys, and
-    `b = {k = {d = 2}}`, `b = ${r}` with `r = {k = "", k = {c = 1}}` gives
-    `b.k = {c: 1, d: 2}`.
-  - A look-back through a merged field sees the lower layers:
-    `d { x = [] }`, `c = ${d}`, `c { x += 1, x += 2 }` gives `c.x = [1, 2]`
-    (before, `[2]`).
+  - A self-reference that goes through a substitution of an object and meets
+    another assignment of its key that is not resolved yet finds nothing, as
+    in Lightbend: `x = { l = [1] }`, `b = ${x}`, `b.l += 2`, `b.l += 3` was
+    `[2, 3]` and gives `b.l = [3]`. The result can depend on which key is
+    resolved first (`z = ${b.l}` on the first line gives `[1, 2, 3]`).
+    **Workaround**: write the appends in one object, `b { l += 2, l += 3 }`,
+    which gives `[1, 2, 3]`.
   - A path that exists in the document is found, whatever was resolved
     first: `a.x.y = ${?unset}`, `b = ${?a.x.y}` omits `b` in both line
     orders, and never reads an environment variable `a.x.y`.
@@ -347,18 +409,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Zero padding no longer counts toward that limit.** An integer written
     with thousands of leading zeros raised `ValueError`, also from `get` when
     unquoted; it now reads as its value.
-- **A stray `}` at the top level of a document without root braces
-  silently dropped the rest of the document
-  ([#83](https://github.com/o3co/py.hocon/issues/83)).** `a = 1` / `}` /
-  `b = 2` loaded as `{"a":1}` with no error; `a = [1]}[2]`, `a = 1}`,
-  `a = foo}bar` and a leading `}` also loaded with everything after the `}`
-  dropped. ts.hocon and go.hocon already rejected these. The root's field
-  loop stopped at the `}`, and nothing checked that it had reached the end of
-  the document. Such a document
-  is now a `ParseError` `unbalanced close brace '}' with no open brace`, as
-  in Lightbend, at the position of the `}`. This applies to included files too.
-  Documents with root braces were already checked and are unchanged. Only
-  malformed input changes: every valid config reads the same.
 
 - **`decode` below a kept stack reads what the getters read**
   ([py.hocon#89](https://github.com/o3co/py.hocon/issues/89)): on a Config
@@ -426,14 +476,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the key `-.5e+3 = 1`. `get_float` still reads the string `"-.5"` as -0.5.
   Every other number reads as before (`-0.5`, `-5.`, `-1.5e+3`). Workaround:
   write the leading zero, `a = -0.5`.
-- **A substitution cycle written twice raised a `ParseError`** instead of
-  resolving (py counterpart of go.hocon#218 / rs.hocon#199, where it crashed
-  the process). For `a = ${?b}` / `b = ${?a}` written twice, the resolver
-  re-entered a key's saved prior forever until the recursion limit turned it
-  into "input is nested too deeply … or contains a cycle". It now gives
-  Lightbend's `{}` (an optional that closes a cycle is nonexistent, a
-  required one a `ResolveError`). py.hocon#68 fixed this with an interim
-  guard; the resolution layer above replaces it.
 - **BREAKING (spec fix, S1.2.4): a raw control character inside a quoted
   string is a parse error ([xx.hocon#130](https://github.com/o3co/xx.hocon/issues/130)).**
   A raw C0 control character (U+0000–U+001F) inside a double-quoted string is
@@ -462,6 +504,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run starts, and for `a = 1e+5+5` the second `+`. The message and what is
   rejected are unchanged. An unexpected substitution after a root array is now
   named as it is written (`'${?a.b}'`, was `'a.b'`).
+
+## [1.14.6] - 2027-01-01
+
+**Patch.** Overriding several keys of one object from the environment no
+longer loses the defaults of the variables that are not set. A config that had
+lost a default this way gets it back, so its values can change. Not all such
+cases are fixed: the entry below lists those that can still lose the default.
+No API is added.
+
+### Fixed
+
+- **Overriding several keys of one object from the environment lost the
+  defaults of the variables that are not set
+  ([#64](https://github.com/o3co/py.hocon/issues/64)).**
+
+  ```hocon
+  db { host = localhost, port = 5432 }
+  db.host = ${?DB_HOST}   # unset
+  db.port = ${?DB_PORT}   # unset
+  url = "jdbc://"${db.host}":"${db.port}
+  ```
+
+  gave `jdbc://:5432`, and `db.host` was gone; it is now
+  `jdbc://localhost:5432`, as in Lightbend and go.hocon. A value that is lost
+  no more can also show where the config had come to rely on its absence.
+  These cases can still lose the default, until the resolution model of
+  [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) replaces this one:
+  - the same key is overridden twice (`db.host = ${?A}`, `db.host = ${?B}`);
+  - the default is an object or itself built from a substitution;
+  - the override's path starts with a root key of the config
+    (`db.host = ${?env.host}` in a config with an `env`);
+  - the override comes after an `include` in the same file.
+
+## [1.14.5] - 2027-01-01
+
+**Patch.** Some configs silently got a wrong value: most notably, what `b =
+${x}` gives was lost when two or more later lines such as `b.c = 1` added to
+`b`. If that `${x}` has no value, such a config now fails, as in Lightbend,
+instead of loading without it. Not all such cases are fixed: other merges of
+three or more values can still lose the lowest
+([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)). Nested
+objects merged over each other no longer take time and memory that double
+with every level of nesting, which let a small file exhaust the memory.
+Where the objects hold substitutions, a document that needs too much of this
+work now fails with a `ResolveError`. No API is added.
+
+### Fixed
+
+- **Nested objects merged over each other could take time and memory that
+  doubled with every level of nesting.** Each merge kept a full copy of the
+  lower object, with the copies already inside it. A file of 20 lines such as
+  `a.b.….k1 = 1`, 20 levels deep, took minutes and gigabytes. Previous values
+  are now shared, and an object that holds no substitution (and no
+  concatenation of objects or lists) keeps none, so such files load at once.
+  Other objects still need their previous values. A document that needs too
+  many of them now fails with a `ResolveError` (`too many overridden values to
+  resolve`), normally within seconds, instead of running on. At ten levels of
+  nesting, 60 lines that each hold a substitution load faster than before.
+- **`b = ${x}` was lost when two or more later lines added to `b`.** With
+  `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1` and `b.d = 2` gave
+  `{ c = 1, d = 2 }`; `k` is now there too. If `${x}` has no value, resolving
+  now fails, as it already did with one such line. This covers later lines
+  without substitutions; other merges of three or more values can still lose the
+  lowest ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
+- **A value had a wrong reference path when its file was included under a
+  key.** With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the
+  included file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include.
+  A previous value used twice had the include's key put before its paths
+  twice, so a reference was missing, failed, or read another file's key.
+- **An overridden value could still be read after the object around it was
+  replaced.** `out = ${?p.q.r}` still read `p.q.r = 1` after `p.w = 5` and
+  `p.q = v`; a required `${p.q.r}` is now an error there. If the object
+  around it (`p`) holds a substitution, the old value is still read.
+- **An object written in several lines** no longer leaves its first lines
+  behind as a saved value, which corrects two more cases:
+  - `log.copy = ${log}` after `log.log.level = 1` and `log.log.file = 2` read
+    the old value of the inner `log` (`{ level = 1 }`); it now reads the outer
+    one.
+  - An unresolved receiver with `a.x = 1` and `a.y = 2` lost what `a = ${d}`
+    below another `a` object in the fallback gives. If that `${d}` has no
+    value, resolving now fails, as it already did for `a.x = 1` alone.
+
+## [1.14.4] - 2026-11-30
+
+**Patch.** A stray `}` at the top level of a document without root braces is
+now a `ParseError`, as in Lightbend, instead of silently dropping the rest of
+the document (#83). Only malformed input changes: every valid config reads
+the same.
+
+### Fixed
+
+- **A stray `}` at the top level of a document without root braces
+  silently dropped the rest of the document
+  ([#83](https://github.com/o3co/py.hocon/issues/83)).** `a = 1` / `}` /
+  `b = 2` loaded as `{"a":1}` with no error; `a = [1]}[2]`, `a = 1}`,
+  `a = foo}bar` and a leading `}` also loaded with everything after the `}`
+  dropped. ts.hocon and go.hocon already rejected these. The root's field
+  loop stopped at the `}`, and nothing checked that it had reached the end of
+  the document. Such a document is now a `ParseError` `unbalanced close
+  brace '}' with no open brace`, as in Lightbend, at the position of the `}`.
+  This applies to included files too. Documents with root braces were
+  already checked and are unchanged. Only malformed input changes: every
+  valid config reads the same.
+
+## [1.14.3] - 2026-11-28
+
+**Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,
+twice) no longer fails with a recursion-limit `ParseError`; it resolves as
+Lightbend does (`{}` for the optional form, a `ResolveError` for the
+required one), and resolution after a cut cycle is bounded in work and
+value size (the counterpart of go.hocon#218 / rs.hocon#199). Every config
+that loaded before reads the same.
+
+### Fixed
+
+- **A substitution cycle written twice raised a `ParseError`** instead of
+  resolving (py counterpart of go.hocon#218 / rs.hocon#199, where it crashed
+  the process). For `a = ${?b}` / `b = ${?a}` written twice, the resolver
+  re-entered a key's saved prior forever until the recursion limit turned it
+  into "input is nested too deeply … or contains a cycle". A re-entry in an
+  unchanged resolver state is now treated as a cycle that cannot be broken:
+  an optional substitution is nonexistent and a required one is a
+  `ResolveError`, as in Lightbend (`{}` and `UnresolvedSubstitution` for the
+  input above). The state is the in-progress keys, the S13a.12 prefix-prior
+  guard, the relevant part of the field path, the concatenations being
+  resolved and the scope.
+- **Two new errors bound what such a cycle may still cost** once the guard
+  has cut it, where a cycle through nested objects can otherwise nest its
+  value exponentially or keep branching: `resolved value too large: <path>
+  keeps growing (a cycle through nested objects?)` and `substitution cycle
+  too complex to resolve: ${<path>}`. Neither applies before a cut, so an
+  acyclic config, however large or deeply nested, is never limited.
+- No config that loaded before was found to read differently, over ~160,000
+  generated and corpus inputs compared against the previous release; this is
+  measured, not proven. Some inputs that hit the recursion limit (a cycle
+  through string concatenation, for example) now return a value that still
+  differs from Lightbend's. Getting those right is the resolver redesign in
+  o3co/xx.hocon#67 / #125, which replaces this interim guard.
 
 ## [1.14.2] - 2026-10-17
 

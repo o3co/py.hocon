@@ -623,17 +623,17 @@ Indicative timings from `benchmarks/bench.py` (each iteration parses and does a
 
 | Scenario | ops/sec | Time per op |
 |---|---|---|
-| Small config (10 keys) | ~5,700 | ~175 µs |
-| Medium config (100 keys) | ~600 | ~1.7 ms |
-| Large config (1,000 keys) | ~57 | ~17.7 ms |
-| 10 substitutions | ~3,700 | ~270 µs |
-| 50 substitutions | ~800 | ~1.2 ms |
-| 100 substitutions | ~400 | ~2.5 ms |
-| Depth 5 nesting | ~8,500 | ~117 µs |
-| Depth 10 nesting | ~4,600 | ~220 µs |
-| Depth 20 nesting | ~2,000 | ~500 µs |
+| Small config (10 keys) | ~5,000 | ~202 µs |
+| Medium config (100 keys) | ~940 | ~1.1 ms |
+| Large config (1,000 keys) | ~95 | ~10.5 ms |
+| 10 substitutions | ~3,400 | ~294 µs |
+| 50 substitutions | ~1,000 | ~978 µs |
+| 100 substitutions | ~540 | ~1.9 ms |
+| Depth 5 nesting | ~6,000 | ~168 µs |
+| Depth 10 nesting | ~4,700 | ~214 µs |
+| Depth 20 nesting | ~3,300 | ~305 µs |
 
-As a pure-Python parser, py.hocon is roughly 30–40× slower than the compiled /
+As a pure-Python parser, py.hocon is roughly 10–25× slower than the compiled /
 V8-backed siblings (go.hocon, rs.hocon, ts.hocon). For typical application configs
 (loaded once at startup), the cost is negligible — even a 1,000-key config parses
 in under 20 ms. If you parse very large configs on a hot path, cache the resulting
@@ -645,7 +645,7 @@ in under 20 ms. If you parse very large configs on a hot path, cache the resulti
 
 ### HOCON Implementation
 
-Verified against [pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** on 2026-12-19; the py.hocon column describes **v1.14.4**.
+Verified against [pyhocon](https://github.com/chimpler/pyhocon) **v0.3.63** on 2026-12-19; the py.hocon column describes **v1.15.0**.
 
 | Feature | py.hocon | pyhocon v0.3.63 |
 | --- | :---: | :---: |
@@ -683,7 +683,8 @@ Fixture-level conformance is measured separately. In the 2026-12-19 cross-librar
 snapshot ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)),
 taken against the fixture corpus that py.hocon v1.14.4 pins, pyhocon 0.3.63, the version
 compared above, passed 129 of 173 spec-corpus fixtures (74.6%) and 8/16 of the Lightbend
-suite; py.hocon v1.14.4 passed 173/173 and 14/16.
+suite; py.hocon v1.14.4 passed 173/173 and 14/16. The snapshot has not been taken again for
+v1.15.0.
 
 ## Spec Compliance
 
