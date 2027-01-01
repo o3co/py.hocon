@@ -211,7 +211,7 @@ def test_unresolved_probe_rows(
     except ResolutionLimitError:
         got = "limit"
     lim = seen[-1]
-    assert (limits.document_values(lim._documents[0]), lim._lookups, lim._weight, got) == (
+    assert (limits.document_values(lim._document), lim._lookups, lim._weight, got) == (
         values,
         lookups,
         weight,
@@ -399,30 +399,14 @@ def test_unresolved_values_outside_a_region_still_load() -> None:
 _RECEIVER = "r = ${?t}\nt = [${?r}, ${s}]\n" + _CHAIN + "big = 5\n"
 
 
-def test_resolve_with_counts_receiver_and_source() -> None:
-    # The receiver alone has 36 values (B = 360,000); the chain read in the
-    # r/t region builds 405,531 units. The source's 12 values raise B to
-    # 480,000, though the merged lookup tree drops them (big = 5 hides the
-    # list), so counting the merged tree would fail.
+def test_resolve_with_has_no_cycle_to_break() -> None:
     recv = hocon.parse(_RECEIVER, env={}, resolve_substitutions=False)
-    src = hocon.parse("big = [" + ", ".join(["1"] * 10) + "]\n")
+    with pytest.raises(ResolutionLimitError, match="weight units"):
+        recv.resolve(use_system_environment=False)
+    # `r` and `t` refer to the source's values, not to each other.
+    src = hocon.parse("t = 1\nr = 2\ns = 3")
     got = recv.resolve_with(src, use_system_environment=False).to_object()
-    assert got["t"] == [{}]
-
-
-def test_resolve_with_small_source_still_fails() -> None:
-    # The control: a 2-value source leaves B at 380,000, below the chain.
-    recv = hocon.parse(_RECEIVER, env={}, resolve_substitutions=False)
-    with pytest.raises(ResolutionLimitError, match="weight units"):
-        recv.resolve_with(hocon.parse("other = 1"), use_system_environment=False)
-
-
-def test_resolve_with_allow_unresolved_still_limited() -> None:
-    recv = hocon.parse(_RECEIVER + "u = ${U}\n", env={}, resolve_substitutions=False)
-    with pytest.raises(ResolutionLimitError, match="weight units"):
-        recv.resolve_with(
-            hocon.parse("other = 1"), allow_unresolved=True, use_system_environment=False
-        )
+    assert (got["r"], got["t"]) == (1, [2, 3])
 
 
 def test_with_fallback_counts_the_combined_root() -> None:

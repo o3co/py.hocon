@@ -634,7 +634,7 @@ def test_a_joined_list_keeping_an_unresolved_item_is_kept_per_copy() -> None:
     assert isinstance(root, Obj)
     st = root.fields["a"].stack
     assert len(st) == 2 and all(isinstance(x, Lst) and len(x.items) == 2 for x in st)
-    assert limits.Limits((tree,))._written_weight(root) == 12
+    assert limits.Limits(tree)._written_weight(root) == 12
 
 
 def test_inertness_of_a_deep_object_needs_no_recursion() -> None:

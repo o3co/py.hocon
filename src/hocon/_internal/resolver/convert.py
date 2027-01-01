@@ -82,23 +82,25 @@ class Placeholder:
         self.value = value
 
 
-def from_hocon(v: HoconValue, path: Path) -> Val:
+def from_hocon(v: HoconValue, path: Path, *, copied: bool = False) -> Val:
     """A public value as a model value. A string counts as quoted, as in
     Lightbend's ``fromAnyRef`` and ``.properties`` parsing, unless a resolve
     made it from an unquoted one."""
     if isinstance(v, HoconObject):
-        return tree_from_hocon(v, path)
+        return tree_from_hocon(v, path, copied=copied)
     if isinstance(v, HoconArray):
         return Lst([from_hocon(i, path) for i in v.items])
     return Scalar(v.raw, v.value_type, v not in _UNQUOTED)
 
 
-def tree_from_hocon(o: HoconObject, path: Path = ()) -> Obj:
+def tree_from_hocon(o: HoconObject, path: Path = (), *, copied: bool = False) -> Obj:
+    """``copied``: a source whose values substitutions copy, so none of its
+    objects ignores fallbacks (§5.5)."""
     fields: dict[str, Slot] = {}
     for k, v in o.fields.items():
         p = (*path, k)
-        fields[k] = Slot(k, [from_hocon(v, p)], p)
-    return Obj(fields, o in _IGNORES_FALLBACKS)  # complete before it is frozen
+        fields[k] = Slot(k, [from_hocon(v, p, copied=copied)], p)
+    return Obj(fields, not copied and o in _IGNORES_FALLBACKS)  # complete before it is frozen
 
 
 def to_hocon(v: Val) -> HoconValue:

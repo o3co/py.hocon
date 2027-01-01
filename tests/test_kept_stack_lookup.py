@@ -49,10 +49,11 @@ def test_issue_146_repro_is_not_resolved_in_both_orders(text: str, env: dict[str
 
 
 def test_resolve_with_raises_it_too() -> None:
-    receiver = parse_string(KEPT + "\nb = ${?c.x}", resolve_substitutions=False)
+    # Only a look-back reads the receiver there.
+    receiver = parse_string("a = ${U}\na = {y = 1}\na = ${?a.x}", resolve_substitutions=False)
     with pytest.raises(NotResolvedError) as e:
         receiver.resolve_with(parse_string("q = 1"), allow_unresolved=True)
-    assert e.value.path == "c.x"  # the lookup, not resolve_with's source precondition
+    assert e.value.path == "a.x"  # the lookup, not resolve_with's source precondition
 
 
 def test_the_error_names_the_lookup_and_the_blocked_value() -> None:

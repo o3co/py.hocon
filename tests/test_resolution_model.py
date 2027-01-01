@@ -143,13 +143,11 @@ def test_environment_case(src: str, env: dict[str, str], want: Any) -> None:
 # --- deferred API (E12) on top of the stacks ---
 
 
-def test_resolve_with_keeps_only_the_receivers_keys_for_a_stacked_field() -> None:
-    # The receiver's `a` has two assignments. Its key shape is the union of
-    # its object entries, so the source's own `a.q` is not copied into the
-    # result (E12 decision 9).
+def test_resolve_with_adds_no_key_of_the_source_to_a_stacked_field() -> None:
+    # The source's own `a` is not merged into the receiver's (E12 decision 9).
     receiver = parse("a = ${x}\na = {p = 1}", resolve_substitutions=False)
     source = from_map({"a": {"q": 2, "p": 0}, "x": {"y": 1}})
-    assert receiver.resolve_with(source).to_object() == {"a": {"p": 1}}
+    assert receiver.resolve_with(source).to_object() == {"a": {"y": 1, "p": 1}}
 
 
 def test_resolve_with_keeps_what_a_receiver_substitution_brings_in() -> None:
