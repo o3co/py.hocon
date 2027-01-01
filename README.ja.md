@@ -661,7 +661,7 @@ fixture 単位の準拠は別に計測しています。2026-12-19 のライブ�
 ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)、
 py.hocon v1.14.4 が固定している fixture corpus で計測) では、上の表と同じ pyhocon 0.3.63 が
 spec corpus 173 件中 129 件 (74.6%)、Lightbend suite 8/16 を通過し、py.hocon v1.14.4 は
-173/173 と 14/16 でした。
+173/173 と 14/16 でした。v1.15.0 ではまだ計測し直していません。
 
 ## 仕様準拠
 

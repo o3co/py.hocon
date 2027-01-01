@@ -31,8 +31,8 @@ configs with both versions and compare the results.
 | `a = [init]`, `a = [${?a}, x]` | `[[init], x]` | `[x]` | `a0 = [init]`, `a = [${a0}, x]`; to extend the list, `a = ${?a} [x]` |
 | `c { x = 1 }`, `c.all = ${?c}` | `c.all` is `{ x = 1 }` | `c.all` is left out | Copy from a key outside `c` |
 | `a = { x = 1 }`, `a = ${?UNSET}`, `a = { y = 2 }` | `{ y = 2 }` | `{ x = 1, y = 2 }` | To drop `x`, `a = null` before the last line |
-| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Nothing: the default is kept now |
-| `${?a . b}` | finds `a.b` | finds nothing | `${?a.b}` |
+| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Remove `a = 1` |
+| `${?a . b}` | finds what `a.b = 1` sets | finds what `a . b = 1` sets, or nothing | `${?a.b}` |
 
 **Configs that no longer load:**
 
@@ -44,10 +44,11 @@ configs with both versions and compare the results.
 | `b = ${a}`, where `a = ${?UNSET}` has no value | `b = ${?a}`, or a default for `a` |
 | `a = ${?UNSET} ${x}`, where `x` is a list or an object | No space: `a = ${?UNSET}${x}` |
 | `o = { old = ${o}, v = 2 }` or `a = [${a}, x]`: a required reference to the key it is written in | Give the earlier value its own key: `o0 { v = 1 }`, `o = { old = ${o0}, v = 2 }` |
+| `a = ${b.k}` on a line before `b = 5` and `b = { k = ${c} }`: an object with a substitution, over a value that is not an object | Move `a` below `b`, or remove `b = 5` |
 | `a = [1] text` or `a = [1] { x = 1 }`, even if a later line sets `a` again | Remove the line |
 | `+=` inside a list: `l = [{ k += 1 }]` | `l = [{ k = [1] }]` |
 | `include "x.conf" b = 2` on one line | A newline or a comma before `b` |
-| `${x//y}`, `${?x//y}` | `${"x//y"}` |
+| `${x//y}`, `${?x//y}` | `${"x//y"}`, `${?"x//y"}` |
 | `${a . b}` | `${a.b}` |
 
 **Code that calls the library:**
@@ -232,6 +233,10 @@ Rarer cases, and the reasons, are in the entries below.
     kept the old `o` in `old`. With `${?a}` the entry is left out.
     **Workaround**: give the earlier value its own key; to extend a list,
     `a = ${a} [x]`.
+  - A reference to a key of an object that holds a substitution and is written
+    over a value that is not an object, if the reference is resolved first:
+    `a = ${b.k}`, `b = 5`, `b = { k = ${c} }`, `c = 2` was `a = 2`.
+    **Workaround**: move `a` below `b`, or remove `b = 5`.
   - A list or an object written next to text, or next to the other kind, is an
     error when the document is parsed, also if a later line replaces the value
     (`a = [1] x`, `a = 2`) — E5, as in Lightbend 1.4.10. Before, only the

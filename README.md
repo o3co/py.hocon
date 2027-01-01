@@ -683,7 +683,8 @@ Fixture-level conformance is measured separately. In the 2026-12-19 cross-librar
 snapshot ([xx.hocon `docs/ecosystem-conformance.md`](https://github.com/o3co/xx.hocon/blob/main/docs/ecosystem-conformance.md)),
 taken against the fixture corpus that py.hocon v1.14.4 pins, pyhocon 0.3.63, the version
 compared above, passed 129 of 173 spec-corpus fixtures (74.6%) and 8/16 of the Lightbend
-suite; py.hocon v1.14.4 passed 173/173 and 14/16.
+suite; py.hocon v1.14.4 passed 173/173 and 14/16. The snapshot has not been taken again for
+v1.15.0.
 
 ## Spec Compliance
 
