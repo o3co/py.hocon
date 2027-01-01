@@ -8,6 +8,7 @@ import pytest
 
 import hocon
 from hocon import ParseError
+from hocon._internal.lexer.lexer import tokenize
 
 DOC = (
     'a = {b = 1, " b" = 2, "b " = 3, " -b" = 4, " " = {b = 5}, " b c" = 6}\n'
@@ -55,3 +56,17 @@ def test_a_dot_still_needs_an_element_on_both_sides(body: str) -> None:
 @pytest.mark.parametrize("path", ["a . b", "a .b", "a. b", '"a" . b', "a b . c d", "a\t.b"])
 def test_a_key_and_a_reference_written_the_same_way_meet(path: str) -> None:
     assert hocon.parse(path + " = 1\nr = ${" + path + "}").get_int("r") == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("${a. b}", [("a", 3), (" b", 5)]),
+        ('${a . "b"}', [("a ", 3), (" b", 6)]),
+        ("${ a.  .b}", [("a", 4), ("  ", 6), ("b", 9)]),
+    ],
+)
+def test_the_whitespace_is_where_the_element_starts(text: str, want: list[tuple[str, int]]) -> None:
+    subst = tokenize(text)[0].subst
+    assert subst is not None
+    assert [(s.text, s.col) for s in subst.segments] == want

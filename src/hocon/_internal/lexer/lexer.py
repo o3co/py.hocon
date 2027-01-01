@@ -459,8 +459,8 @@ class _Lexer:
                 decoded = self._read_quoted_string_body(q_line, q_col)
                 cur_text += decoded
                 if not cur_started:
-                    cur_line = q_line
-                    cur_col = q_col
+                    if last_dot is None:
+                        cur_line, cur_col = q_line, q_col
                     cur_started = True
             elif _is_unquoted_subst_char(ch):
                 # S8.6: a segment beginning with '-' must be followed by a digit.
@@ -480,8 +480,8 @@ class _Lexer:
                     cur_text += pending_ws
                 pending_ws = ""
                 if not cur_started:
-                    cur_line = start_line
-                    cur_col = u_col
+                    if last_dot is None:
+                        cur_line, cur_col = start_line, u_col
                     cur_started = True
                 while self.pos < len(self.input) and _is_unquoted_subst_char(self._peek()):
                     cur_text += self._advance()
@@ -491,14 +491,13 @@ class _Lexer:
                     if last_dot is None or pending_ws == "":
                         raise ParseError("empty segment in path", start_line, dot_col)
                     # Only whitespace between two dots: an element of its own.
-                    cur_line, cur_col = start_line, dot_col
                 cur_text += pending_ws
                 pending_ws = ""
                 segments.append(Segment(cur_text, cur_line, cur_col))
                 cur_text = ""
                 cur_started = False
-                cur_line = 0
-                cur_col = 0
+                # The next element starts right after the dot, whitespace included.
+                cur_line, cur_col = start_line, dot_col + 1
                 last_dot = (start_line, dot_col)
                 self._advance()
             elif _is_hocon_newline(ch):
