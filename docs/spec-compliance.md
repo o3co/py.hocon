@@ -255,7 +255,7 @@ Citation shorthand used on `tests:` lines:
   tests: corpus: unquoted-starts/us06 (`foo123`), us07; test11 (`foo-bar = bar-baz`)
   status: ✅
 - **S8.6** Unquoted string cannot begin with `0-9` or `-` — §Unquoted strings (L270)
-  tests: corpus: unquoted-starts/us01–us14, us16–us30 (29 consumed fixtures — E8 Lightbend-aligned value-position reading); error: unquoted-starts/us15 (`1e+x`, E8 step 4); `tests/test_e8_plus_reserved.py`; key-hyphen-position/kh01–kh08 (E13 — S8.6 not enforced on key path segments)
+  tests: corpus: unquoted-starts/us01–us14, us16–us30 (29 consumed fixtures — E8 Lightbend-aligned value-position reading); error: unquoted-starts/us15 (`1e+x`, E8 step 4); `tests/test_e8_plus_reserved.py`; key-hyphen-position/kh01–kh09 (E13 — S8.6 not enforced on path elements, in a key or inside `${…}`); tests/test_substitution_path_strings.py
   status: ✅ — post-E8 amendment: value-start `-foo` accepted as unquoted, digit-leading runs coerced at the value layer, and (E8 step 4) a `+` that is not a number's exponent sign is a reserved-character error, so us15 `1e+x` is rejected like Lightbend and go.hocon.
 - **S8.7** No escape sequences in unquoted strings — §Unquoted strings (L253)
   tests: tests/test_spec_parser_lexer.py (TestS8_7NoUnquotedEscapes: backslash rejected, never decoded)
@@ -267,7 +267,7 @@ Citation shorthand used on `tests:` lines:
 ### S9. Multi-line strings
 
 - **S9.1** `"""..."""` triple-quoted string — §Multi-line strings (L291)
-  tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted; expected values Lightbend-probe-verified 2026-08-18)
+  tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted; expected values Lightbend-probe-verified 2026-08-18); tests/test_substitution_path_strings.py (inside `${…}`)
   status: ✅
 - **S9.2** Newlines and whitespace preserved literally — §Multi-line strings (L293)
   tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted: inner whitespace AND the leading newline preserved)

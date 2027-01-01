@@ -193,23 +193,7 @@ class _Lexer:
                 self._advance()
                 self._advance()
                 self._advance()
-                value = ""
-                closed = False
-                while self.pos < len(self.input):
-                    if self._peek() == '"':
-                        quote_count = 0
-                        while self.pos < len(self.input) and self._peek() == '"':
-                            quote_count += 1
-                            self._advance()
-                        if quote_count >= 3:
-                            value += '"' * (quote_count - 3)
-                            closed = True
-                            break
-                        value += '"' * quote_count
-                        continue
-                    value += self._advance()
-                if not closed:
-                    raise ParseError("unterminated triple-quoted string", sl, sc)
+                value = self._read_triple_quoted_body(sl, sc)
                 self._push("triple_string", value, sl, sc, True)
                 continue
 
@@ -387,6 +371,27 @@ class _Lexer:
         self._advance()  # consume closing '"'
         return value
 
+    def _read_triple_quoted_body(self, open_line: int, open_col: int) -> str:
+        """Read body of a triple-quoted string. Opening ``\"\"\"`` already consumed."""
+        value = ""
+        closed = False
+        while self.pos < len(self.input):
+            if self._peek() == '"':
+                quote_count = 0
+                while self.pos < len(self.input) and self._peek() == '"':
+                    quote_count += 1
+                    self._advance()
+                if quote_count >= 3:
+                    value += '"' * (quote_count - 3)
+                    closed = True
+                    break
+                value += '"' * quote_count
+                continue
+            value += self._advance()
+        if not closed:
+            raise ParseError("unterminated triple-quoted string", open_line, open_col)
+        return value
+
     def _peek_low_surrogate(self) -> int | None:
         """The low surrogate a ``\\uXXXX`` escape at the current position
         decodes to, or None. Consumes nothing."""
@@ -433,7 +438,7 @@ class _Lexer:
                 if not cur_started:
                     raise ParseError(
                         "empty segment before '[]' suffix in substitution path",
-                        start_line,
+                        self.line,
                         self.col,
                     )
                 # E7: only ASCII SPACE or TAB allowed between path and `[`.
@@ -442,46 +447,37 @@ class _Lexer:
                         raise ParseError(
                             f"only ASCII space or tab allowed between substitution path "
                             f"and '[]' suffix (got {_json_char(w)}, HOCON extra-spec E7)",
-                            start_line,
+                            self.line,
                             self.col,
                         )
                 segments.append(Segment(cur_text, cur_line, cur_col))
                 pending_ws = ""
-                list_suffix = self._parse_list_suffix(start_line)
+                list_suffix = self._parse_list_suffix()
                 break
             elif ch == '"':
-                q_line = start_line  # substitutions cannot span newlines
-                q_col = self.col
+                q_line, q_col = self.line, self.col
                 if cur_started or last_dot is not None:
                     cur_text += pending_ws
                 pending_ws = ""
-                self._advance()  # consume opening '"'
-                decoded = self._read_quoted_string_body(q_line, q_col)
-                cur_text += decoded
+                if self._peek(1) == '"' and self._peek(2) == '"':
+                    for _ in range(3):
+                        self._advance()
+                    cur_text += self._read_triple_quoted_body(q_line, q_col)
+                else:
+                    self._advance()  # consume opening '"'
+                    cur_text += self._read_quoted_string_body(q_line, q_col)
                 if not cur_started:
                     if last_dot is None:
                         cur_line, cur_col = q_line, q_col
                     cur_started = True
             elif _is_unquoted_subst_char(ch):
-                # S8.6: a segment beginning with '-' must be followed by a digit.
-                # Whitespace after a dot starts the segment, so a '-' behind it
-                # does not.
-                at_start = not cur_started and (last_dot is None or pending_ws == "")
-                if ch == "-" and at_start and not _is_decimal_digit(self._peek(1)):
-                    after = "EOF" if self._peek(1) == "" else _json_char(self._peek(1))
-                    raise ParseError(
-                        f"unquoted path segment cannot begin with '-' unless followed by "
-                        f"a digit (got '-' then {after}, HOCON.md L270-276)",
-                        start_line,
-                        self.col,
-                    )
                 u_col = self.col
                 if cur_started or last_dot is not None:
                     cur_text += pending_ws
                 pending_ws = ""
                 if not cur_started:
                     if last_dot is None:
-                        cur_line, cur_col = start_line, u_col
+                        cur_line, cur_col = self.line, u_col
                     cur_started = True
                 while self.pos < len(self.input) and _is_unquoted_subst_char(self._peek()):
                     if self._peek() == "/" and self._peek(1) == "/":
@@ -490,7 +486,7 @@ class _Lexer:
                         raise ParseError(
                             "'//' starts a comment, which is not allowed inside ${...} "
                             "(quote the path element to use '//' as text)",
-                            start_line,
+                            self.line,
                             self.col,
                         )
                     cur_text += self._advance()
@@ -498,7 +494,7 @@ class _Lexer:
                 dot_col = self.col
                 if not cur_started:
                     if last_dot is None or pending_ws == "":
-                        raise ParseError("empty segment in path", start_line, dot_col)
+                        raise ParseError("empty segment in path", self.line, dot_col)
                     # Only whitespace between two dots: an element of its own.
                 cur_text += pending_ws
                 pending_ws = ""
@@ -506,8 +502,8 @@ class _Lexer:
                 cur_text = ""
                 cur_started = False
                 # The next element starts right after the dot, whitespace included.
-                cur_line, cur_col = start_line, dot_col + 1
-                last_dot = (start_line, dot_col)
+                cur_line, cur_col = self.line, dot_col + 1
+                last_dot = (self.line, dot_col)
                 self._advance()
             elif _is_hocon_newline(ch):
                 raise ParseError("unterminated substitution", start_line, start_col)
@@ -519,7 +515,7 @@ class _Lexer:
             else:
                 raise ParseError(
                     f"unexpected character in substitution path: {_json_char(ch)}",
-                    start_line,
+                    self.line,
                     self.col,
                 )
 
@@ -534,7 +530,7 @@ class _Lexer:
 
         return SubstPayload(segments, optional, list_suffix)
 
-    def _parse_list_suffix(self, start_line: int) -> bool:
+    def _parse_list_suffix(self) -> bool:
         """Consume the literal ``[]`` suffix inside a substitution body."""
         self._advance()  # consume `[`
         after_bracket = self._peek()
@@ -542,7 +538,7 @@ class _Lexer:
             desc = "EOF" if after_bracket == "" else _json_char(after_bracket)
             raise ParseError(
                 f"expected ']' after '[' in substitution list suffix (got {desc})",
-                start_line,
+                self.line,
                 self.col,
             )
         self._advance()  # consume `]`
@@ -550,7 +546,7 @@ class _Lexer:
             desc = "EOF" if self._peek() == "" else _json_char(self._peek())
             raise ParseError(
                 f"expected '}}' after '[]' in substitution list suffix (got {desc})",
-                start_line,
+                self.line,
                 self.col,
             )
         self._advance()  # consume `}`
