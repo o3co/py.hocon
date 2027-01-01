@@ -53,6 +53,7 @@ __all__ = [
     "fold_into",
     "is_whitespace_string",
     "join",
+    "join_objects",
     "merge_included",
     "push_top",
     "write",
@@ -838,4 +839,20 @@ def consolidate(
                     own = made if not at_parse and isinstance(made, Overlay) and fresh else None
                     if own is not None:
                         own.chain = True
+    return out
+
+
+def join_objects(pieces: list[Val], path: Path) -> Obj | None:
+    """:func:`consolidate` at parse time for the concatenation at ``path`` when
+    it is objects that merge (and the whitespace rule 3 drops), or None when it
+    is not. Each piece is written into one object, so N pieces join in O(N)."""
+    if not pieces or not isinstance(pieces[0], Obj):
+        return None
+    if not all(not p.flag if isinstance(p, Obj) else is_whitespace_string(p) for p in pieces):
+        return None
+    out = Obj({}, frozen=False)
+    for p in pieces:
+        if isinstance(p, Obj):
+            for k, s in p.fields.items():
+                write(out, k, s.stack, path)
     return out

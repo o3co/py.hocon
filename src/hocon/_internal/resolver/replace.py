@@ -11,8 +11,9 @@ One kind of substitution is not replaced: a look-back (``a = [1]``, then
 the field. A substitution is one when it is assigned to a field, alone or in a
 concatenation; its path is that field or inside it; and something assigned
 earlier may define the field (``x = ${o}``, then ``x.a += 2``, too). Inside an
-object or a list (``a = [1]``, then ``a = [${a}]``) it is not: Lightbend reads
-the source there.
+object it is not one for the field that holds the object, and inside a list
+nothing is, however deep (``a = [1]``, then ``a = [${a}]``, or
+``a = [{ b = 1, b = ${a.b} }]``): Lightbend reads the source there.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import NamedTuple
 
 from ...errors import ResolveError
 from .env import from_env
-from .merge import consolidate, push_top, write
+from .merge import consolidate, join_objects, push_top, write
 from .values import Concat, Lst, Obj, Path, Scalar, Subst, Val, freeze
 
 __all__ = ["replace"]
@@ -41,7 +42,7 @@ def replace(
     document is kept as what this resolve left (``allow_unresolved``): such a
     substitution stays as written, and the values are written and joined as a
     parse writes and joins them."""
-    out = _Replace(source, env, for_later).object(document, (), False)
+    out = _Replace(source, env, for_later).object(document, (), _NOTHING)
     freeze(out)
     return out
 
@@ -50,10 +51,23 @@ class _Earlier(NamedTuple):
     """What is assigned to a field before the assignment the walk is in."""
 
     any: bool
-    object: bool  # something that is an object, or may become one
+    # The last one is an object, or may become one: a scalar or a list hides
+    # what is assigned before it.
+    object: bool
+    # The field is inside a list, where nothing is looked back to.
+    in_list: bool
+
+    def inside(self) -> _Earlier:
+        """For the fields of an object assigned here."""
+        return _Earlier(self.object, self.object, self.in_list)
+
+    def then(self, v: Val) -> _Earlier:
+        """For the next assignment, ``v`` being this one's value."""
+        return _Earlier(True, _may_be_an_object(v), self.in_list)
 
 
-_NOTHING = _Earlier(False, False)
+_NOTHING = _Earlier(False, False, False)
+_IN_LIST = _Earlier(False, False, True)
 
 
 class _Replace:
@@ -62,22 +76,19 @@ class _Replace:
         self.env = env
         self.for_later = for_later
 
-    def object(self, o: Obj, path: Path, is_open: bool) -> Obj:
-        """``is_open``: something assigned earlier may define keys of ``o``."""
+    def object(self, o: Obj, path: Path, earlier: _Earlier) -> Obj:
+        """``o``, assigned where ``earlier`` is what came before."""
         out = Obj({}, o.flag, frozen=False)
         for k, s in o.fields.items():
             p = (*path, k)
+            before = earlier.inside()
             for v in reversed(s.stack):
                 # An assignment left out is none to look back to.
-                slot = out.fields.get(k)
-                earlier = (
-                    _Earlier(is_open, is_open)
-                    if slot is None
-                    else _Earlier(True, any(not isinstance(x, (Scalar, Lst)) for x in slot.stack))
-                )
-                new = self.value(v, p, earlier)
+                new = self.value(v, p, before)
                 if new is None:
                     continue
+                before = before.then(new)
+                slot = out.fields.get(k)
                 if (
                     slot is None
                     or self.for_later
@@ -92,17 +103,17 @@ class _Replace:
         """``v``, assigned to the field at ``path`` alone or as a piece,
         replaced; or None when it is left out."""
         if isinstance(v, Lst):
-            return Lst(self._each(v.items, path, _NOTHING))
+            return Lst(self._each(v.items, path, _IN_LIST))
         if isinstance(v, Obj):
-            return self.object(v, path, earlier.object)
+            return self.object(v, path, earlier)
         if isinstance(v, Concat):
             pieces = self._each(v.pieces, path, earlier)
             if not pieces:
                 return None
-            joined = self._joined(pieces, v) if self.for_later else None
+            joined = self._joined(pieces, v, path) if self.for_later else None
             return Concat(pieces, v.fpath, v.line, v.col) if joined is None else joined
         if isinstance(v, Subst):
-            if earlier.any and v.path[: len(path)] == path:
+            if earlier.any and not earlier.in_list and v.path[: len(path)] == path:
                 return v
             return self._subst(v)
         return v
@@ -133,12 +144,15 @@ class _Replace:
             v = slot.stack[0]
         return v
 
-    def _joined(self, pieces: list[Val], c: Concat) -> Val | None:
+    def _joined(self, pieces: list[Val], c: Concat, path: Path) -> Val | None:
         """The value ``pieces`` join to (§1.4), or None: a piece is still a
         substitution, or the pieces do not join, an error for the resolver to
         raise if it gets there."""
         if any(isinstance(p, Subst) for p in pieces):
             return None
+        objects = join_objects(pieces, path)
+        if objects is not None:
+            return objects
         try:
             joined = consolidate(pieces, at_parse=True, line=c.line, col=c.col)
         except ResolveError:
@@ -153,3 +167,13 @@ class _Replace:
 
 def _is_obj(v: Val) -> bool:
     return isinstance(v, Obj)
+
+
+def _may_be_an_object(v: Val) -> bool:
+    """``v`` is an object, or may become one."""
+    if isinstance(v, Concat):
+        # Judged by what the pieces join to (§1.3): a list makes it a list.
+        return not any(isinstance(p, Lst) for p in v.pieces) and any(
+            _may_be_an_object(p) for p in v.pieces
+        )
+    return not isinstance(v, (Scalar, Lst))
