@@ -345,7 +345,7 @@ Citation shorthand used on `tests:` lines:
 ### S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: corpus: path-expr-whitespace/pw01–pw05, pw07; subst-tokenize/st05; key-hyphen-position/kh02, kh07
+  tests: corpus: path-expr-whitespace/pw01–pw05, pw07; subst-tokenize/st05; key-hyphen-position/kh02, kh07; tests/test_whitespace_next_to_dot_in_substitution.py
   status: ✅
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
   tests: corpus: subst-tokenize/st03, st04, st06, st18; test02 (`${"a.b.c"}` → 103)
