@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.6] - 2027-01-01
+
+**Patch.** Overriding several keys of one object from the environment no
+longer loses the defaults of the variables that are not set. A config that had
+lost a default this way gets it back, so its values can change. Not all such
+cases are fixed: the entry below lists those that can still lose the default.
+No API is added.
+
 ### Fixed
 
 - **Overriding several keys of one object from the environment lost the
