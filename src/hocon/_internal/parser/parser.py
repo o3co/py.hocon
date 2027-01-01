@@ -212,7 +212,7 @@ class _Parser:
         post_dot_prefix = ""
         while True:
             t = self._peek()
-            if t.kind == "string":
+            if t.is_quoted:
                 self._advance()
                 if len(segments) == 0:
                     first_was_quoted = True
@@ -306,7 +306,7 @@ class _Parser:
 
             if trailing_dot:
                 nxt = self._peek()
-                if nxt.kind in ("unquoted", "string") and len(nxt.preceding_whitespace) > 0:
+                if (nxt.kind == "unquoted" or nxt.is_quoted) and len(nxt.preceding_whitespace) > 0:
                     post_dot_prefix = nxt.preceding_whitespace
                 else:
                     post_dot_prefix = ""
@@ -318,7 +318,7 @@ class _Parser:
                 trailing_dot = True
                 after_dot = self._peek()
                 if (
-                    after_dot.kind in ("unquoted", "string")
+                    (after_dot.kind == "unquoted" or after_dot.is_quoted)
                     and len(after_dot.preceding_whitespace) > 0
                 ):
                     post_dot_prefix = after_dot.preceding_whitespace
@@ -328,7 +328,7 @@ class _Parser:
                 continue
 
             # S10.8 space-concat continuation.
-            if nxt.kind in ("unquoted", "string") and nxt.preceding_space:
+            if (nxt.kind == "unquoted" or nxt.is_quoted) and nxt.preceding_space:
                 space_concat = True
                 continue
 
@@ -467,7 +467,7 @@ class _Parser:
             return AstInclude(IncludeQualifier("bare"), path, True, p)
 
         # ---- bare include "path" ----
-        if t.kind == "string":
+        if t.is_quoted:
             path = self._advance().value
             return AstInclude(IncludeQualifier("bare"), path, False, p)
 
@@ -491,7 +491,7 @@ class _Parser:
     def _parse_quoted_path_skip_wrapper(self, err_tok: Token) -> str:
         while self._is_include_wrapper_token(self._peek()):
             self._advance()
-        if self._peek().kind != "string":
+        if not self._peek().is_quoted:
             tok = self._peek()
             if tok.kind == "eof":
                 raise ParseError("expected include path", err_tok.line, err_tok.col)
@@ -510,7 +510,7 @@ class _Parser:
         self._skip("newline")
 
         id_tok = self._peek()
-        if id_tok.kind != "string":
+        if not id_tok.is_quoted:
             raise ParseError(
                 "include package: expected quoted identifier as first argument",
                 pkg_tok.line,
@@ -523,7 +523,7 @@ class _Parser:
             after = self._peek()
             raise ParseError(
                 "include package: missing comma between identifier and file arguments"
-                if after.kind == "string"
+                if after.is_quoted
                 else "include package: requires exactly two arguments (identifier, file) "
                 "— one-arg form is not supported",
                 pkg_tok.line,
@@ -533,7 +533,7 @@ class _Parser:
         self._skip("newline")
 
         file_tok = self._peek()
-        if file_tok.kind != "string":
+        if not file_tok.is_quoted:
             raise ParseError(
                 "include package: requires exactly two arguments (identifier, file) "
                 "— one-arg form is not supported",
@@ -570,7 +570,7 @@ class _Parser:
                 node = AstSubst(
                     payload.segments, payload.optional, payload.list_suffix, Pos(t.line, t.col)
                 )
-            elif t.kind == "string" or t.kind == "triple_string":
+            elif t.is_quoted:
                 self._advance()
                 node = AstScalar(t.value, "string", Pos(t.line, t.col), quoted=True)
             elif t.kind == "unquoted":

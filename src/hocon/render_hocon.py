@@ -108,8 +108,8 @@ def _render_key(k: str) -> str:
     # round-trip.
     #
     # A key always takes the JSON-quoted form (E18 decision 3), never triple
-    # quotes: this parser does not accept a triple-quoted key, so an LF key
-    # is written as ``"a\nb"``.
+    # quotes, which releases before 1.15.0 reject as a key: an LF key is
+    # written as ``"a\nb"``.
     if k == "include":
         return _escape_quoted(k)
     if _SAFE_UNQUOTED_KEY_RE.fullmatch(k):

@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([xx.hocon#204](https://github.com/o3co/xx.hocon/issues/204)),** as in
   Lightbend and as in a key: `${-b}` finds what `-b = 1` sets. It used to be a
   parse error unless a digit followed the `-`.
+- **A triple-quoted string may be a key and an `include` path
+  ([xx.hocon#207](https://github.com/o3co/xx.hocon/issues/207)),** as in
+  Lightbend and go.hocon: `"""a""" = 1` is `a = 1`, and `include """x.conf"""`
+  includes `x.conf`. Both used to be a parse error.
 - **BREAKING: `resolve_with` looks substitutions up in the source only
   ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
   Lightbend does. It used to look in the receiver first: with the receiver
@@ -441,9 +445,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   escape (\u0009)`.
   **Workaround**: write the character as an escape (`\t`, `\r`, `\b`, `\f`
   or `\u0001`). For a value, a triple-quoted string (`"""..."""`) also
-  works, since it keeps control characters verbatim; a key, a `${...}` path
-  and an `include` argument have no triple-quoted form, so there the escape is
-  the only fix. Unquoted strings,
+  works, since it keeps control characters verbatim. Unquoted strings,
   DEL (U+007F) and C1 (U+0080–U+009F) are unchanged and still accepted.
 - **`render_hocon` escapes every C0 control** (xx.hocon E18 decision 5), in
   values and keys, using the five short forms `\b \f \n \r \t` and lowercase
@@ -451,7 +453,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `\n \r \t`; the other C0 controls were written raw, which the parser now
   rejects. A multi-line value is triple-quoted only when its only C0 characters are LF
   and TAB. A key is never triple-quoted (an LF in a key is written as `\n`):
-  before, a key holding LF was triple-quoted and the output did not re-parse.
+  before, a key holding LF was triple-quoted, which no release up to 1.14.x
+  reads back.
   DEL and C1 are still written verbatim.
 - **The error for a reserved `+` points at the number run's first `+`**, as in
   go and rs ([ts.hocon#244](https://github.com/o3co/ts.hocon/issues/244)):

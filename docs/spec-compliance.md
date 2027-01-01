@@ -267,7 +267,7 @@ Citation shorthand used on `tests:` lines:
 ### S9. Multi-line strings
 
 - **S9.1** `"""..."""` triple-quoted string — §Multi-line strings (L291)
-  tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted; expected values Lightbend-probe-verified 2026-08-18); tests/test_substitution_path_strings.py (inside `${…}`)
+  tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted; expected values Lightbend-probe-verified 2026-08-18); tests/test_substitution_path_strings.py (inside `${…}`); tests/test_triple_quoted_key.py (as a key and an include path)
   status: ✅
 - **S9.2** Newlines and whitespace preserved literally — §Multi-line strings (L293)
   tests: tests/test_spec_parser_lexer.py (TestS9TripleQuoted: inner whitespace AND the leading newline preserved)
@@ -542,7 +542,7 @@ Citation shorthand used on `tests:` lines:
 #### S14a. Include syntax
 
 - **S14a.1** `include "filename"` (heuristic) — §Include syntax (L925)
-  tests: corpus: file-include (root fixture); include-reservation/ir05, ir09; include-env-fallback/iev01; test10
+  tests: corpus: file-include (root fixture); include-reservation/ir05, ir09; include-env-fallback/iev01; test10; tests/test_triple_quoted_key.py (with a triple-quoted path)
   status: ✅
 - **S14a.2** `include url("...")` — §Include syntax (L927)
   out-of-scope: URL fetching is unsupported by design; declared as a Known Limitation in each implementation's README. HOCON.md L1175-1177 permits this: "Implementations need not support files, Java resources, or URLs."

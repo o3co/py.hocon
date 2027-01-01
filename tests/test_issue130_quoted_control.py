@@ -135,6 +135,6 @@ class TestRenderHoconEscapesControlChars:
         assert "x\x7f\u0085y" in self._render()
 
     def test_lf_key_takes_escaped_form(self) -> None:
-        # Keys never triple-quote (E18 decision 3): this parser rejects a
-        # triple-quoted key, so the LF is written as an escape.
+        # Keys never triple-quote (E18 decision 3): the LF is
+        # written as an escape.
         assert '"multi\\nline key"' in self._render()
