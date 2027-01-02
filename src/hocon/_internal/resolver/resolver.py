@@ -80,7 +80,8 @@ def resolve_with_tree(
     which what was found is in place."""
     src = tree_from_hocon(source, copied=True)
     env = opts.env if opts.use_system_environment is not False else None
-    resolver = SubstitutionResolver(replace(receiver, src, env, for_later=False), opts)
+    replaced = replace(receiver, src, env, for_later=False)
+    resolver = SubstitutionResolver(replaced, opts, written=(receiver, src))
     result = to_hocon(resolver.resolve())
     if not val_contains_placeholders(result):
         return result, None

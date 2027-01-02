@@ -38,14 +38,21 @@ class ResolveError(Exception):
 
 
 class ResolutionLimitError(ResolveError):
-    """Raised when a resolve keeps working after a cycle break past the limits
-    of xx.hocon resolution-model §10.3 (E24): more than 100,000 lookups, or
-    more than 10,000 weight units per document value built, in the region of
-    an optional cycle break. A subclass of ``ResolveError``, so
-    ``except ResolveError`` still catches it; no optional substitution does.
-    The message contains "resolution limit exceeded after a cycle break",
-    after the origin description when one is set, as for the other
-    substitution errors.
+    """Raised when a resolve passes a limit of xx.hocon's resolution-model.
+
+    After a cycle break (§10.3, E24): more than 100,000 lookups, or more than
+    10,000 weight units per document value built, in the region of an optional
+    cycle break. The message contains "resolution limit exceeded after a cycle
+    break".
+
+    The size of a value (§10.4, E25): substitutions add more than 5,000,000
+    units to the document's own size (each value is one unit, and a string or
+    a key adds one per 16 bytes). The message contains "resolved value too
+    large".
+
+    A subclass of ``ResolveError``, so ``except ResolveError`` still catches
+    it; no optional substitution does. The message starts with the origin
+    description when one is set, as for the other substitution errors.
     """
 
 

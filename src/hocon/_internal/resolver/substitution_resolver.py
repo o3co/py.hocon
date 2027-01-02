@@ -91,7 +91,9 @@ class _KeptValueHides(Exception):  # noqa: N818 (internal signal, not an error)
 
 
 class SubstitutionResolver:
-    def __init__(self, root: Obj, opts: ResolveOptions) -> None:
+    def __init__(
+        self, root: Obj, opts: ResolveOptions, written: tuple[Obj, ...] | None = None
+    ) -> None:
         self.root = root
         self.opts = opts
         self.memo = Memo()
@@ -103,8 +105,8 @@ class SubstitutionResolver:
         self.substituted: dict[tuple[int, int], tuple[Substituted, Obj]] = {}
         # §6.1: the active (Subst, View) pairs.
         self.active: set[tuple[Hashable, ViewKey]] = set()
-        # §10.3: the limits after a cycle break.
-        self.limits = Limits(root, opts.origin_description)
+        # §10.3, §10.4: the limits after a cycle break and on a value's size.
+        self.limits = Limits(root, opts.origin_description, written)
         self.use_env = opts.use_system_environment is not False
         self.allow_unresolved = bool(opts.allow_unresolved)
         # §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
@@ -113,7 +115,9 @@ class SubstitutionResolver:
 
     def resolve(self) -> Val:
         """§3.1: the root object, resolved in the root view."""
-        return self._resolve_obj(self.root, ROOT_VIEW, None)
+        result = self._resolve_obj(self.root, ROOT_VIEW, None)
+        self.limits.finished(result)  # §10.4: before it is written out
+        return result
 
     # ---------------------------------------------------------- §3.2 stacks
 
@@ -238,8 +242,11 @@ class SubstitutionResolver:
         if len(merged) == 1:
             result = merged[0]
         elif restrict is not None:
+            if kept:  # else only not resolved yet
+                self.limits.kept_stack(len(merged), slot.path)
             result = Partial(merged)
         else:
+            self.limits.kept_stack(len(merged), slot.path)
             # Unrestricted, entries stay apart only when one is unresolved
             # (allow_unresolved): the stack stays unresolved, with every entry
             # it kept.
@@ -421,12 +428,13 @@ class SubstitutionResolver:
                 # resolved piece on its own, when a lookup returns it, and
                 # nothing is charged at a join (§10.3). The joins Lightbend
                 # still makes are checked, left to right.
+                self.limits.kept(pieces, c)  # §10.4: counted before the joins
                 self._check_kept_joins(pieces, c)
                 # Memoized like any other result (§5.2), so a second reader
                 # does not look its pieces up again (§10.3 counts lookups).
                 result = Unresolved(c, pieces)
             else:
-                self.limits.joined(pieces, c)  # §10.3: charged before the join
+                self.limits.joined(pieces, c)  # §10.3, §10.4: before the join
                 # No piece is kept unresolved, and at resolve time every pair
                 # of resolved pieces joins or raises (§1.3), so one remains.
                 (result,) = consolidate(pieces, at_parse=False, line=c.line, col=c.col)

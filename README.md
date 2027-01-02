@@ -498,7 +498,8 @@ from hocon import (
     ParseError,          # lexing/parsing failure: .line, .col, .file
     ResolveError,        # substitution/include failure: .path, .line, .col, .file
     PackageLookupError,  # include package(...) not found (subclass of ResolveError)
-    ResolutionLimitError,  # runaway work after a cycle break (subclass of ResolveError)
+    ResolutionLimitError,  # too much work after a cycle break, or too large a
+                         # value (subclass of ResolveError)
     ConfigError,         # wrong type or missing path: .path
     NotResolvedError,    # getter on an unresolved path, or a lookup through a merge kept
                          # unresolved under allow_unresolved (subclass of ConfigError)
@@ -515,7 +516,7 @@ line and column without naming the file. Missing and circular includes name the 
 | `ParseError` | Syntax errors during lexing/parsing (includes line and column) |
 | `ResolveError` | Substitution failures, cyclic references, missing required includes |
 | `PackageLookupError` | `include package(...)` could not be located |
-| `ResolutionLimitError` | After an optional cycle broke, the resolve passed 100,000 lookups or 10,000 weight units per document value (xx.hocon resolution-model §10.3) |
+| `ResolutionLimitError` | After an optional cycle broke, the resolve passed 100,000 lookups or 10,000 weight units per document value, or substitutions built too large a value (xx.hocon resolution-model §10.3, §10.4) |
 | `ConfigError` | Missing keys or type mismatches during value access; also raised by `parse`/`parse_file` for an array-root document (S3.5) |
 | `NotResolvedError` | Getter called on a path still holding an unresolved substitution; also raised by `resolve(allow_unresolved=True)` when a substitution looks a key up through a merge kept unresolved (xx.hocon resolution-model §8.2) |
 
@@ -891,6 +892,12 @@ When parsing untrusted HOCON input, be aware of:
   untrusted input.
 - **Input size:** the parser has no built-in input size limit. For untrusted input,
   validate size before calling `parse()`.
+- **Values that substitutions build:** references that copy a value many times
+  (`b = [${a}, ${a}]`, `c = [${b}, ${b}]`, …) can make a small document huge.
+  Substitutions may add at most 5,000,000 units to what the document itself
+  holds: each value is one unit, and a string or a key adds one unit per 16
+  bytes. Past that, resolving raises `ResolutionLimitError`. What the document
+  and its includes write out themselves is not limited.
 - **Include depth:** limited to 50 levels to prevent stack overflow from deep
   include chains.
 - **Mapped path depth:** an environment variable's `__` segments and a
