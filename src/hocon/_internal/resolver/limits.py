@@ -1,6 +1,8 @@
-"""§10.3: limits after a cycle break (xx.hocon ``docs/resolution-model.md``,
-[o3co] J6, E24).
+"""What one resolve may build (xx.hocon ``docs/resolution-model.md``): the
+limits after a cycle break (§10.3, [o3co] J6, E24) and the size of a value
+(§10.4, [o3co] J11, E25).
 
+**After a cycle break.**
 A cycle break (an optional substitution frame catching a re-entry under E23
 rule 1, the closing frame or one further out, other than a self re-entry: a
 substitution meeting only its own marker) arms the limits. They stay armed until the
@@ -10,8 +12,15 @@ build at most :data:`WEIGHT_PER_VALUE` × V weight units, V being the number of
 values in the document. Past either limit it fails with
 :class:`~hocon.errors.ResolutionLimitError`, which no optional catches.
 
+**The size of a value**, with or without a cycle. Substitutions may add at most
+:data:`SIZE_ALLOWANCE` weight units to what the document itself weighs. That is
+checked on the result, whose shared parts are written out once per place, and,
+with V² / 8 more, on the sum of what concatenations and kept merge stacks build
+on the way. Past either it fails with the same error.
+
 The resolver tells :class:`Limits` where it is (a frame starts or ends, a
-break is caught, a lookup starts, a join or a lookup finishes); everything
+break is caught, a lookup starts, a join or a lookup finishes, a value is kept,
+the result is there); everything
 about counting and weighing lives here.
 """
 
@@ -21,16 +30,26 @@ from ...errors import ResolutionLimitError
 from .merge import is_whitespace_string
 from .substituted import Substituted
 from .utils import path_to_key
-from .values import Concat, Lst, Obj, Scalar, Subst, Unresolved, Val
+from .values import Concat, Lst, Obj, Path, Scalar, Subst, Unresolved, Val
 
-__all__ = ["LOOKUP_LIMIT", "WEIGHT_PER_VALUE", "Limits", "document_values"]
+__all__ = [
+    "LOOKUP_LIMIT",
+    "SIZE_ALLOWANCE",
+    "WEIGHT_PER_VALUE",
+    "Limits",
+    "document_size",
+    "document_values",
+]
 
 #: L: lookups started while armed, per resolve.
 LOOKUP_LIMIT = 100_000
 #: B = WEIGHT_PER_VALUE × V weight units built while armed, per resolve (no cap).
 WEIGHT_PER_VALUE = 10_000
+#: W: weight units substitutions may add to the document's own size (§10.4).
+SIZE_ALLOWANCE = 5_000_000
 
 _MESSAGE = "resolution limit exceeded after a cycle break"
+_SIZE_MESSAGE = "resolved value too large"
 
 
 def document_values(root: Val) -> int:
@@ -54,6 +73,26 @@ def document_values(root: Val) -> int:
     return n
 
 
+def document_size(root: Val) -> int:
+    """D: the document counted as :func:`document_values` counts it, each
+    value with its own weight and each key with its text (§10.4)."""
+    n = 0
+    todo: list[Val] = [root]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, Concat):
+            todo.extend(v.pieces)
+            continue
+        n += _own_weight(v)
+        if isinstance(v, Lst):
+            todo.extend(v.items)
+        elif isinstance(v, Obj):
+            for k, s in v.fields.items():
+                n += _key_weight(k)
+                todo.extend(s.stack)
+    return n
+
+
 def _own_weight(v: Val) -> int:
     """1, plus 1 per 16 UTF-8 bytes of a scalar's text (its source text for a
     number, a boolean or null). Objects and lists weigh 1; keys nothing."""
@@ -62,12 +101,19 @@ def _own_weight(v: Val) -> int:
     return 1
 
 
+def _key_weight(k: str) -> int:
+    """What a key adds to the size of a value (§10.4): 1 per 16 bytes."""
+    return _utf8_length(k) // 16
+
+
 def _utf8_length(text: str) -> int:
     """UTF-8 bytes of ``text``. A string can hold surrogate code units (the
     lexer keeps an unpaired ``\\uXXXX``, and two can meet in a concatenation):
     a high-low pair counts as the 4 bytes of the character it encodes, and any
     other surrogate as the 3 bytes of U+FFFD, as UTF-16 text encoders (ts, go)
     count it. Never raises."""
+    if text.isascii():
+        return len(text)
     try:
         return len(text.encode("utf-8"))
     except UnicodeEncodeError:
@@ -76,10 +122,15 @@ def _utf8_length(text: str) -> int:
 
 
 class Limits:
-    """The §10.3 state of one resolve."""
+    """The §10.3 and §10.4 state of one resolve. ``written`` is what the caller
+    wrote, when that is not ``document``: for ``resolve_with``, the receiver
+    before its substitutions are replaced, and the source."""
 
-    def __init__(self, document: Obj, origin: str | None = None) -> None:
+    def __init__(
+        self, document: Obj, origin: str | None = None, written: tuple[Obj, ...] | None = None
+    ) -> None:
         self._document = document
+        self._written = written or (document,)
         self._origin = origin  # the origin description errors start with
         self._budget: int | None = None  # B, counted the first time it is needed
         self.armed = False
@@ -90,6 +141,8 @@ class Limits:
         # B (each instance is weighed once); the value is held so its id stays
         # unique.
         self._weights: dict[int, tuple[int, Val]] = {}
+        self._built = 0  # §10.4: what concatenations and kept stacks built
+        self._size_limits: tuple[int, int] | None = None
 
     @property
     def budget(self) -> int:
@@ -99,6 +152,17 @@ class Limits:
             # counted before resolving.
             self._budget = WEIGHT_PER_VALUE * document_values(self._document)
         return self._budget
+
+    @property
+    def size_limits(self) -> tuple[int, int]:
+        """What the result may weigh, D + W, and what may be built on the way,
+        D + W + V² / 8. Only asked for past W, so an ordinary document is never
+        measured."""
+        if self._size_limits is None:
+            result = SIZE_ALLOWANCE + sum(map(document_size, self._written))
+            values = sum(map(document_values, self._written))
+            self._size_limits = (result, result + values * values // 8)
+        return self._size_limits
 
     # ---- where the resolver is
 
@@ -127,8 +191,28 @@ class Limits:
 
     def joined(self, pieces: list[Val], c: Concat) -> None:
         """A concatenation is about to join ``pieces`` (at least one)."""
+        w = _join_weight(pieces)
         if self.armed:
-            self._charge(_join_weight(pieces), c)
+            self._charge(w, c)
+        if len(pieces) > 1:
+            self._build(w, c.fpath, c.line, c.col)
+
+    def kept(self, pieces: list[Val], c: Concat) -> None:
+        """A concatenation is about to be kept with ``pieces`` (§8.2)."""
+        self._build(1 + _join_weight(pieces), c.fpath, c.line, c.col)
+
+    def kept_stack(self, entries: int, path: Path) -> None:
+        """A field's walk returns a merge stack it keeps (§8.2)."""
+        self._build(1 + entries, path, 0, 0)
+
+    def finished(self, result: Val) -> None:
+        """The resolve is done, and ``result`` not written out yet."""
+        size = self._weigh(result, {}, SIZE_ALLOWANCE + 1, keys=True)
+        if size <= SIZE_ALLOWANCE:
+            return
+        limit, _ = self.size_limits
+        if self._weigh(result, {}, limit + 1, keys=True) > limit:
+            raise self._too_large(f"more than {limit} weight units", "", 0, 0)
 
     def looked_up(self, v: Val, s: Subst) -> None:
         """An unrestricted lookup finished with ``v``."""
@@ -147,12 +231,24 @@ class Limits:
             )
             raise self._error(f"more than {self.budget} weight units built (at {where})", at)
 
+    def _build(self, w: int, path: Path, line: int, col: int) -> None:
+        self._built += w
+        if self._built > SIZE_ALLOWANCE and self._built > self.size_limits[1]:
+            key = path_to_key(path)
+            detail = f"more than {self.size_limits[1]} weight units built (at {key})"
+            raise self._too_large(detail, key, line, col)
+
     def _written_weight(self, root: Val) -> int:
+        """The written-out weight of §10.3, kept per instance for this resolve."""
+        return self._weigh(root, self._weights, self.budget + 1)
+
+    def _weigh(
+        self, root: Val, done: dict[int, tuple[int, Val]], cap: int, keys: bool = False
+    ) -> int:
         """The written-out weight of a resolved value: a part shared in
         several places counts once per place. Computed without recursion,
-        once per instance, saturated at B + 1."""
-        cap = self.budget + 1
-        done = self._weights
+        once per instance (``done``), saturated at ``cap``. With ``keys``, the
+        size of §10.4: each key adds its text."""
         todo: list[tuple[Val, bool]] = [(_unwrap(root), False)]
         while todo:
             v, children_done = todo.pop()
@@ -161,11 +257,17 @@ class Limits:
             parts = self._parts(v)
             if not children_done:
                 todo.append((v, True))
-                todo.extend((_unwrap(p), False) for p in parts if id(_unwrap(p)) not in done)
+                for p in parts:
+                    if not _is_short(p):
+                        u = _unwrap(p)
+                        if id(u) not in done:
+                            todo.append((u, False))
                 continue
             w = _own_weight(v)
+            if keys and isinstance(v, Obj):
+                w += sum(map(_key_weight, v.fields))
             for p in parts:
-                w += done[id(_unwrap(p))][0]
+                w += _own_weight(p) if _is_short(p) else done[id(_unwrap(p))][0]
                 if w >= cap:
                     w = cap
                     break
@@ -190,8 +292,19 @@ class Limits:
 
     def _error(self, detail: str, at: Subst | Concat) -> ResolutionLimitError:
         key = path_to_key(at.path) if isinstance(at, Subst) else path_to_key(at.fpath)
+        return self._limit_error(f"{_MESSAGE}: {detail}", key, at.line, at.col)
+
+    def _too_large(self, detail: str, key: str, line: int, col: int) -> ResolutionLimitError:
+        return self._limit_error(f"{_SIZE_MESSAGE}: {detail}", key, line, col)
+
+    def _limit_error(self, message: str, key: str, line: int, col: int) -> ResolutionLimitError:
         origin = f"{self._origin}: " if self._origin else ""  # as the cycle error
-        return ResolutionLimitError(f"{origin}{_MESSAGE}: {detail}", key, at.line, at.col)
+        return ResolutionLimitError(f"{origin}{message}", key, line, col)
+
+
+def _is_short(v: Val) -> bool:
+    """A scalar quicker to weigh at every place than to remember."""
+    return isinstance(v, Scalar) and len(v.raw) < 256
 
 
 def _unwrap(v: Val) -> Val:
